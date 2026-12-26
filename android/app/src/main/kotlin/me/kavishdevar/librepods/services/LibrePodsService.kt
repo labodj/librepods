@@ -48,6 +48,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -566,6 +569,18 @@ class LibrePodsService: Service() {
         unregisterReceiver(bluetoothReceiver)
     }
 
+    private fun BluetoothDevice.isConnectedLocally(): Boolean = try {
+        val method = BluetoothDevice::class.java.getMethod("isConnected")
+        method.isAccessible = true
+        method.invoke(this) as Boolean
+    } catch (e: ReflectiveOperationException) {
+        Log.w(TAG, "Could not check Bluetooth connection", e)
+        false
+    } catch (e: SecurityException) {
+        Log.w(TAG, "Could not check Bluetooth connection", e)
+        false
+    }
+
     private fun createDevice(
         bluetoothDevice: BluetoothDevice
     ): Device<*, *, *>? {
@@ -575,9 +590,6 @@ class LibrePodsService: Service() {
         val bluetoothManager = getSystemService(BluetoothManager::class.java)
         val bluetoothAdapter = bluetoothManager.adapter
 
-        val isConnectedMethod = BluetoothDevice::class.java.getMethod("isConnected")
-        isConnectedMethod.isAccessible = true
-
         val device = when {
             bluetoothDevice.uuids?.contains(aacpUuid) == true -> {
                 Log.i(TAG, "Apple device detected: ${bluetoothDevice.address.redactMac()}")
@@ -585,7 +597,7 @@ class LibrePodsService: Service() {
                     context = this,
                     bluetoothAdapter = bluetoothAdapter,
                     bluetoothDevice = bluetoothDevice,
-                    currentState = if (isConnectedMethod.invoke(bluetoothDevice) as Boolean) ConnectionState.AVAILABLE else ConnectionState.DISCONNECTED
+                    currentState = if (bluetoothDevice.isConnectedLocally()) ConnectionState.AVAILABLE else ConnectionState.DISCONNECTED
                 )
             }
 
@@ -655,10 +667,12 @@ class LibrePodsService: Service() {
     fun observeConnectionState(device: Device<*, *, *>) {
         serviceCoroutineScope.launch {
             var previousConnectionState = ConnectionState.DISCONNECTED
-            device.connectionState.collect { state ->
+            device.connectionState.collectLatest { state ->
+                val previous = previousConnectionState
+                previousConnectionState = state
                 if (proximityCardWindow.isVisible) proximityCardWindow.updateConnectionState(state == ConnectionState.CONNECTED)
 
-                if (previousConnectionState == ConnectionState.DISCONNECTED && state == ConnectionState.AVAILABLE) {
+                if (previous == ConnectionState.DISCONNECTED && state == ConnectionState.AVAILABLE) {
                     when (device) {
                         is AppleDevice -> {
                             val settings = device.settings.value
@@ -669,14 +683,27 @@ class LibrePodsService: Service() {
                                 state.state == AccessoryState.Disconnected &&
                                 System.currentTimeMillis() - state.lastDisconnected > 5_000
                             ) {
-                                Log.i(TAG, "device ${device.macAddress.toRedactedString()} is nearby and disconnected, connecting")
+                                // Let Android connect first. Only treat a closed lid as a cancellation
+                                // after seeing it open, since some accessories never report a lid.
+                                val closed = withTimeoutOrNull(3_000) {
+                                    device.state.dropWhile { !it.caseLidOpen }.first { !it.caseLidOpen }
+                                }
+                                if (closed != null || device.connectionState.value != ConnectionState.AVAILABLE ||
+                                    !device.settings.value.alwaysConnectWhenAccessoryDisconnected
+                                ) return@collectLatest
+
+                                // Idle can also mean the buds connected to another host.
+                                val accessory = device.state.value.state
+                                if (accessory != AccessoryState.Disconnected &&
+                                    !(accessory == AccessoryState.Idle && device.bluetoothDevice.isConnectedLocally())
+                                ) return@collectLatest
+
+                                Log.i(TAG, "device ${device.macAddress.toRedactedString()} is still available, trying AACP after Bluetooth wait")
                                 device.connect()
                             }
                         }
                     }
                 }
-
-                previousConnectionState = state
             }
         }
     }
