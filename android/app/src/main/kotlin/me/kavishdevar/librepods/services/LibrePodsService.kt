@@ -13,7 +13,6 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
-import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -80,7 +79,6 @@ import me.kavishdevar.librepods.core.devices.format
 import me.kavishdevar.librepods.core.devices.hasSameState
 import me.kavishdevar.librepods.core.utils.redactMac
 import me.kavishdevar.librepods.data.app.LibrePodsIntents
-import me.kavishdevar.librepods.database.app.AppSettingsEntity
 import me.kavishdevar.librepods.presentation.activities.MainActivity
 import me.kavishdevar.librepods.presentation.overlays.IslandType
 import me.kavishdevar.librepods.presentation.overlays.IslandWindow
@@ -137,12 +135,13 @@ class LibrePodsService: Service() {
 
 
     private val bleManager by lazy {
+        val settings = appDataRepository.settings.value
         BLEManager(
             context = this,
             scope = serviceCoroutineScope,
 
-            scanMode = ScanSettings.SCAN_MODE_BALANCED,
-            reportDelay = 500L,
+            scanMode = settings.bleScanMode,
+            reportDelay = settings.bleReportDelay,
 
             getDevices = { devices.value },
 
@@ -709,19 +708,10 @@ class LibrePodsService: Service() {
     }
 
     fun observeAppSettings(): Job {
-        var oldAppSettings: AppSettingsEntity = appDataRepository.settings.value
-
         return serviceCoroutineScope.launch {
             appDataRepository.settings.collect { settings ->
-                if (oldAppSettings.bleReportDelay != settings.bleReportDelay) {
-                    bleManager.updateReportDelay(settings.bleReportDelay)
-                }
-                if (oldAppSettings.bleScanMode != settings.bleScanMode) {
-                    bleManager.updateScanMode(settings.bleScanMode)
-                }
-
+                bleManager.updateScanSettings(settings.bleScanMode, settings.bleReportDelay)
                 islandWindow.updateSettings(settings)
-                oldAppSettings = settings
             }
         }
     }
