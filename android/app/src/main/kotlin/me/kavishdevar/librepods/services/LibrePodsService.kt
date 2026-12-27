@@ -60,6 +60,7 @@ import me.kavishdevar.librepods.core.devices.AirPodsSpecs
 import me.kavishdevar.librepods.core.devices.AppleDevice
 import me.kavishdevar.librepods.core.devices.AppleSettings
 import me.kavishdevar.librepods.core.devices.AppleState
+import me.kavishdevar.librepods.core.devices.BaseCapability
 import me.kavishdevar.librepods.core.devices.BatteryComponent
 import me.kavishdevar.librepods.core.devices.BatteryStatus
 import me.kavishdevar.librepods.core.devices.ComponentStatus
@@ -77,6 +78,7 @@ import me.kavishdevar.librepods.presentation.overlays.IslandType
 import me.kavishdevar.librepods.presentation.overlays.IslandWindow
 import me.kavishdevar.librepods.presentation.overlays.ProximityCardWindow
 import me.kavishdevar.librepods.presentation.widgets.BatteryWidget
+import me.kavishdevar.librepods.presentation.widgets.NoiseControlWidget
 import me.kavishdevar.librepods.utils.MediaController
 import me.kavishdevar.librepods.utils.calculateLevel
 import java.time.ZoneOffset
@@ -88,6 +90,17 @@ private const val TAG = "LibrePodsService"
 
 @SuppressLint("MissingPermission")
 class LibrePodsService: Service() {
+    companion object {
+        private val _listeningModes = MutableStateFlow<List<ListeningModes>>(emptyList())
+        internal val listeningModes = _listeningModes.asStateFlow()
+    }
+
+    private fun updateListeningModes() {
+        _listeningModes.update {
+            devices.value.values.filterIsInstance<AppleDevice>().mapNotNull { it.listeningModes() }
+        }
+    }
+
     inner class LocalBinder : Binder() {
         fun getService(): LibrePodsService = this@LibrePodsService
     }
@@ -271,6 +284,10 @@ class LibrePodsService: Service() {
 
         observeAppSettings()
 
+        serviceCoroutineScope.launch {
+            NoiseControlWidget.observe(this@LibrePodsService, widgetConfigRepository.widgetConfigs)
+        }
+
         registerBluetoothReceivers()
 
         loadDevices()
@@ -310,30 +327,19 @@ class LibrePodsService: Service() {
                     device?.connect()
                 }
                 LibrePodsIntents.ACTION_SET_ANC_MODE -> {
-                    val appWidgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1)
-                    val macAddress = intent.getStringExtra(LibrePodsIntents.Extras.MAC_ADDRESS)?.let { MacAddress(it) }
-
-                    val ancMode = intent.getIntExtra(LibrePodsIntents.Extras.ANC_MODE, -1)
-                    val device =
-                        widgetConfigRepository.widgetConfigs.value.find { it.appWidgetId == appWidgetId }
-                            ?.let { config ->
-                                devices.value[config.macAddress]
-                            } ?: devices.value[macAddress]
-                        ?: devices.value.values.firstOrNull { it.connectionState.value == ConnectionState.CONNECTED }
-
-                    if (device != null && ancMode != -1) {
-                        Log.i(
-                            TAG,
-                            "Setting ANC mode to $ancMode for device ${device.macAddress.toRedactedString()}"
-                        )
-                        when (device) {
-                            is AppleDevice -> device.setControlCommand(
-                                ControlCommandIdentifier.LISTENING_MODE,
-                                ancMode
-                            )
-                        }
+                    val widgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+                    val address = if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                        widgetConfigRepository.widgetConfigs.value.find { it.appWidgetId == widgetId }?.macAddress
                     } else {
-                        Log.w(TAG, "No connected Apple device found or invalid ANC mode: $ancMode")
+                        val target = intent.getStringExtra(LibrePodsIntents.Extras.MAC_ADDRESS)
+                        devices.value.keys.find { it.value == target }
+                    }
+                    val device = devices.value[address] as? AppleDevice
+                    val mode = intent.getIntExtra(LibrePodsIntents.Extras.ANC_MODE, -1)
+                    if (device != null && device.listeningModes()?.available?.contains(mode) == true) {
+                        device.setControlCommand(ControlCommandIdentifier.LISTENING_MODE, mode)
+                    } else {
+                        Log.w(TAG, "No connected device supporting requested ANC mode: $mode")
                     }
                 }
             }
@@ -346,6 +352,7 @@ class LibrePodsService: Service() {
         unregisterBluetoothReceivers()
         bleManager.stop()
         serviceCoroutineScope.cancel("Service stopped")
+        _listeningModes.value = emptyList()
         super.onDestroy()
     }
 
@@ -574,6 +581,7 @@ class LibrePodsService: Service() {
         serviceCoroutineScope.launch {
             var previousConnectionState = ConnectionState.DISCONNECTED
             device.connectionState.collect { state ->
+                updateListeningModes()
                 if (proximityCardWindow.isVisible) proximityCardWindow.updateConnectionState(state == ConnectionState.CONNECTED)
                 if (devices.value.size > 1 || state == ConnectionState.CONNECTED) updateWidgets()
 
@@ -623,6 +631,8 @@ class LibrePodsService: Service() {
 
             device.state.collect { state ->
                 val deviceSettings = device.settings.value
+
+                if (state.controlStates != previousState.controlStates) updateListeningModes()
 
                 if (state.aacpPackets != previousState.aacpPackets) {
                     if (!appDataRepository.state.value.hasConnectedToAACP) {
@@ -917,6 +927,7 @@ class LibrePodsService: Service() {
             var previousMetadata = device.metadata.value
 
             device.metadata.collect { metadata ->
+                updateListeningModes()
                 if (metadata != previousMetadata) {
                     Log.i(TAG, "metadata changed for device ${device.macAddress.toRedactedString()}")
                     Log.d(TAG, "metadata: $metadata")
@@ -1013,6 +1024,7 @@ class LibrePodsService: Service() {
                             startActivity(intent)
                         },
 
+                        showAdaptive = BaseCapability.ADAPTIVE_AUDIO in AirPodsSpecs.getSpec(device.metadata.value.model).baseCapabilities,
                         showOffListeningMode = state.controlStates[ControlCommandIdentifier.ALLOW_OFF_OPTION]?.getOrNull(0)?.toInt() == 1,
                         noiseControlModeValue = state.controlStates[ControlCommandIdentifier.LISTENING_MODE]?.getOrNull(0)?.toInt() ?: 3,
                         onNoiseControlModeChanged = {
@@ -1073,65 +1085,22 @@ class LibrePodsService: Service() {
                             .setPriority(NotificationCompat.PRIORITY_LOW)
                             .setOngoing(true)
                     if (device.connectionState.value == ConnectionState.CONNECTED) {
-                        if (device.state.value.controlStates[ControlCommandIdentifier.ALLOW_OFF_OPTION]?.getOrNull(0) == 0x01.toByte()) {
+                        for (mode in device.listeningModes()?.available.orEmpty()) {
+                            val (label, icon) = listeningModeResources(mode)
+                            val intent = Intent(this, LibrePodsService::class.java).apply {
+                                action = LibrePodsIntents.ACTION_SET_ANC_MODE
+                                putExtra(LibrePodsIntents.Extras.MAC_ADDRESS, device.macAddress.value)
+                                putExtra(LibrePodsIntents.Extras.ANC_MODE, mode)
+                            }
                             updatedNotificationBuilder.addAction(
-                                R.drawable.ic_noise_cancellation,
-                                getString(R.string.off),
+                                icon,
+                                getString(label),
                                 PendingIntent.getService(
-                                    this,
-                                    notificationId + 1,
-                                    Intent(this, LibrePodsService::class.java).apply {
-                                        action = LibrePodsIntents.ACTION_SET_ANC_MODE
-                                        putExtra(LibrePodsIntents.Extras.MAC_ADDRESS, device.macAddress.toString())
-                                        putExtra(LibrePodsIntents.Extras.ANC_MODE, 1)
-                                    },
+                                    this, notificationId + mode, intent,
                                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                                ),
+                                )
                             )
                         }
-                        updatedNotificationBuilder
-                            .addAction(
-                                R.drawable.ic_transparency, // icon never shows up?? (tested on AOSP ROMs)
-                                getString(R.string.transparency),
-                                PendingIntent.getService(
-                                    this,
-                                    notificationId + 3,
-                                    Intent(this, LibrePodsService::class.java).apply {
-                                        action = LibrePodsIntents.ACTION_SET_ANC_MODE
-                                        putExtra(LibrePodsIntents.Extras.MAC_ADDRESS, device.macAddress.toString())
-                                        putExtra(LibrePodsIntents.Extras.ANC_MODE, 3)
-                                    },
-                                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                                ),
-                            )
-                            .addAction(
-                                R.drawable.ic_adaptive,
-                                getString(R.string.adaptive),
-                                PendingIntent.getService(
-                                    this,
-                                    notificationId + 4,
-                                    Intent(this, LibrePodsService::class.java).apply {
-                                        action = LibrePodsIntents.ACTION_SET_ANC_MODE
-                                        putExtra(LibrePodsIntents.Extras.MAC_ADDRESS, device.macAddress.toString())
-                                        putExtra(LibrePodsIntents.Extras.ANC_MODE, 4)
-                                    },
-                                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                                ),
-                            )
-                            .addAction(
-                                R.drawable.ic_noise_cancellation,
-                                getString(R.string.noise_cancellation),
-                                PendingIntent.getService(
-                                    this,
-                                    notificationId + 2,
-                                    Intent(this, LibrePodsService::class.java).apply {
-                                        action = LibrePodsIntents.ACTION_SET_ANC_MODE
-                                        putExtra(LibrePodsIntents.Extras.MAC_ADDRESS, device.macAddress.toString())
-                                        putExtra(LibrePodsIntents.Extras.ANC_MODE, 2)
-                                    },
-                                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                                ),
-                            )
                     } else {
                         updatedNotificationBuilder.addAction(
                             R.drawable.ic_power,
