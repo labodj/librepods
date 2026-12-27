@@ -24,6 +24,7 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
+import android.util.SizeF
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -98,7 +99,7 @@ class VoiceWidgetActivity : Activity() {
         val widget = host.createView(this, id, info)
         val height = 120
         val width = resources.configuration.screenWidthDp
-        widget.updateAppWidgetSize(null, width, height, width, height)
+        widget.updateAppWidgetSize(Bundle(), listOf(SizeF(width.toFloat(), height.toFloat())))
         setContentView(FrameLayout(this).apply {
             setOnClickListener { finish() }
             addView(widget, FrameLayout.LayoutParams(-1, (height * resources.displayMetrics.density).toInt(), Gravity.CENTER))
