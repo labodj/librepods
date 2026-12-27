@@ -549,7 +549,9 @@ class LibrePodsService: Service() {
                         )
                     )
 
-                    BluetoothDevice.ACTION_UUID -> onDeviceConnected(bluetoothDevice)
+                    BluetoothDevice.ACTION_UUID -> if (bluetoothDevice.isConnectedLocally()) {
+                        onDeviceConnected(bluetoothDevice)
+                    }
                 }
             }
         }
