@@ -54,7 +54,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -296,25 +295,13 @@ class LibrePodsService: Service() {
     override fun onCreate() {
         super.onCreate()
         serviceCoroutineScope.launch {
-            BatteryWidget.refresh.onStart { emit(Unit) }.collect { updateWidgets() }
+            BatteryWidget.refresh.collect { updateWidgets() }
         }
 
         observeAppSettings()
 
         serviceCoroutineScope.launch {
-            val manager = AppWidgetManager.getInstance(this@LibrePodsService)
-            val component = ComponentName(this@LibrePodsService, NoiseControlWidget::class.java)
-            combine(listeningModes, widgetConfigRepository.widgetConfigs) { modes, configs ->
-                configs.associate { config ->
-                    config.appWidgetId to modes.find { it.address == config.macAddress }
-                }
-            }.collect { widgets ->
-                if (widgets.isNotEmpty()) {
-                    for (id in manager.getAppWidgetIds(component)) {
-                        NoiseControlWidget.update(this@LibrePodsService, manager, id, widgets[id])
-                    }
-                }
-            }
+            NoiseControlWidget.observe(this@LibrePodsService, widgetConfigRepository.widgetConfigs)
         }
 
         registerBluetoothReceivers()
@@ -677,7 +664,6 @@ class LibrePodsService: Service() {
                     device.startHr()
                 }
                 updateListeningModes()
-                if (previous != state && (devices.value.size > 1 || state == ConnectionState.CONNECTED)) updateWidgets()
                 if (previous == ConnectionState.CONNECTED && state != previous) {
                     releasedForEarDetection.remove(device.macAddress)
                     pendingEarRelease.remove(device.macAddress)?.cancel()
@@ -685,6 +671,7 @@ class LibrePodsService: Service() {
                     MediaController.forgetPause(device.macAddress)
                 }
                 if (proximityCardWindow.isVisible) proximityCardWindow.updateConnectionState(state == ConnectionState.CONNECTED)
+                if (devices.value.size > 1 || state == ConnectionState.CONNECTED) updateWidgets()
 
                 if (previous == ConnectionState.DISCONNECTED && state == ConnectionState.AVAILABLE) {
                     when (device) {
@@ -785,6 +772,8 @@ class LibrePodsService: Service() {
 
             device.state.collect { state ->
                 val deviceSettings = device.settings.value
+
+                if (state.controlStates != previousState.controlStates) updateListeningModes()
 
                 if (state.aacpPackets.isNotEmpty() && previousState.aacpPackets.isEmpty()) {
                     if (!appDataRepository.state.value.hasConnectedToAACP) {
@@ -960,7 +949,6 @@ class LibrePodsService: Service() {
                 }
 
                 if (state.controlStates != previousState.controlStates) {
-                    updateListeningModes()
                     Log.i(
                         TAG,
                         "control states changed for device ${device.macAddress.toRedactedString()}"
