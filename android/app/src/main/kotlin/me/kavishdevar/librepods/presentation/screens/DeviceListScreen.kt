@@ -84,6 +84,7 @@ import me.kavishdevar.librepods.presentation.components.primitives.styledToggle
 import me.kavishdevar.librepods.presentation.design.LocalDesign
 import me.kavishdevar.librepods.presentation.icons.LocalIcons
 import me.kavishdevar.librepods.presentation.utils.createAirPodsBatteryRichText
+import me.kavishdevar.librepods.services.showsOff
 import kotlin.math.min
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -524,9 +525,10 @@ fun DeviceListScreen(
                                 val deviceState = deviceState as AppleState
                                 val deviceMetadata = deviceMetadata as AppleMetadata
 
-                                val listeningModeCapability = AirPodsSpecs.getSpec(deviceMetadata.model).baseCapabilities.contains(BaseCapability.LISTENING_MODE)
-                                val conversationAwarenessCapability = AirPodsSpecs.getSpec(deviceMetadata.model).baseCapabilities.contains(BaseCapability.CONVERSATION_AWARENESS)
-                                val hrmCapability = AirPodsSpecs.getSpec(deviceMetadata.model).baseCapabilities.contains(BaseCapability.HRM)
+                                val capabilities = AirPodsSpecs.getSpec(deviceMetadata.model).baseCapabilities
+                                val listeningModeCapability = BaseCapability.LISTENING_MODE in capabilities
+                                val conversationAwarenessCapability = BaseCapability.CONVERSATION_AWARENESS in capabilities
+                                val hrmCapability = BaseCapability.HRM in capabilities
 
                                 if (listeningModeCapability || conversationAwarenessCapability || hrmCapability) {
                                     StyledList {
@@ -535,8 +537,8 @@ fun DeviceListScreen(
                                                 content = {
                                                     NoiseControlSettings(
                                                         modifier = Modifier.padding(vertical = 8.dp).height(64.dp),
-                                                        showAdaptive = BaseCapability.ADAPTIVE_AUDIO in AirPodsSpecs.getSpec(deviceMetadata.model).baseCapabilities,
-                                                        showOffListeningMode = deviceState.controlStates[ControlCommandIdentifier.ALLOW_OFF_OPTION]?.firstOrNull() == 1.toByte(),
+                                                        showAdaptive = BaseCapability.ADAPTIVE_AUDIO in capabilities,
+                                                        showOffListeningMode = deviceState.showsOff(deviceMetadata.model),
                                                         noiseControlModeValue = deviceState.controlStates[ControlCommandIdentifier.LISTENING_MODE]?.firstOrNull()?.toInt() ?: 2,
                                                         onNoiseControlModeChanged = { newMode ->
                                                             CoroutineScope(Dispatchers.IO).launch {
