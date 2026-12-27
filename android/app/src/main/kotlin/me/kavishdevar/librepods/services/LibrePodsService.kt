@@ -56,6 +56,7 @@ import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import me.kavishdevar.librepods.LibrePodsApplication
@@ -418,6 +419,8 @@ class LibrePodsService: Service() {
     private fun onDeviceDisconnected(mac: MacAddress) {
         Log.i(TAG, "Device disconnected: $mac")
         val device = devices.value[mac]?: return
+        headsetConnecting.remove(mac)
+        pendingEarRelease.remove(mac)?.cancel()
         pendingResume.remove(mac)?.cancel()
         MediaController.forgetPause(mac)
         releaseJobs.remove(mac)?.cancel()
@@ -456,6 +459,8 @@ class LibrePodsService: Service() {
 
     private val audioReleases by lazy { getSharedPreferences("audio_releases", MODE_PRIVATE) }
     private val releasedForEarDetection = ConcurrentHashMap.newKeySet<MacAddress>()
+    private val headsetConnecting = ConcurrentHashMap.newKeySet<MacAddress>()
+    private val pendingEarRelease = ConcurrentHashMap<MacAddress, Job>()
     private val pendingResume = ConcurrentHashMap<MacAddress, CompletableDeferred<Unit>>()
     private val releaseJobs = ConcurrentHashMap<MacAddress, Job>()
 
@@ -469,6 +474,10 @@ class LibrePodsService: Service() {
         val mac = MacAddress(peer.address)
         val device = devices.value[mac] as? AppleDevice ?: return
         val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
+        if (intent.action != BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) {
+            if (state == BluetoothProfile.STATE_CONNECTING) headsetConnecting.add(mac)
+            else headsetConnecting.remove(mac)
+        }
         if (state == BluetoothProfile.STATE_CONNECTED) {
             if (intent.action == BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) pendingResume[mac]?.complete(Unit)
             releasedForEarDetection.remove(mac)
@@ -480,6 +489,7 @@ class LibrePodsService: Service() {
         if (intent.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, -1) == BluetoothProfile.STATE_CONNECTING) return
 
         if (intent.action == BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) {
+            pendingEarRelease.remove(mac)?.cancel()
             pendingResume.remove(mac)?.cancel()
             MediaController.forgetPause(mac)
         }
@@ -632,6 +642,7 @@ class LibrePodsService: Service() {
                     device.loadInitialState(
                         state = AppleState().copy(
                             capabilities = cache.capabilities,
+                            lastBattery = cache.lastBattery,
                             magicKeys = cache.magicKeys,
                             controlStates = cache.controlStates,
                         ),
@@ -665,6 +676,12 @@ class LibrePodsService: Service() {
                 }
                 updateListeningModes()
                 if (previous != state && (devices.value.size > 1 || state == ConnectionState.CONNECTED)) updateWidgets()
+                if (previous == ConnectionState.CONNECTED && state != previous) {
+                    releasedForEarDetection.remove(device.macAddress)
+                    pendingEarRelease.remove(device.macAddress)?.cancel()
+                    pendingResume.remove(device.macAddress)?.cancel()
+                    MediaController.forgetPause(device.macAddress)
+                }
                 if (proximityCardWindow.isVisible) proximityCardWindow.updateConnectionState(state == ConnectionState.CONNECTED)
 
                 if (previous == ConnectionState.DISCONNECTED && state == ConnectionState.AVAILABLE) {
@@ -765,13 +782,19 @@ class LibrePodsService: Service() {
             device.state.collect { state ->
                 val deviceSettings = device.settings.value
 
-                if (state.aacpPackets != previousState.aacpPackets) {
+                if (state.aacpPackets.isNotEmpty() && previousState.aacpPackets.isEmpty()) {
                     if (!appDataRepository.state.value.hasConnectedToAACP) {
                         appDataRepository.updateState { it.copy(hasConnectedToAACP = true) }
                     }
                     if (appDataRepository.state.value.firstSuccessfulConnectionTime == null) {
                         appDataRepository.updateState { it.copy(firstSuccessfulConnectionTime = System.currentTimeMillis()) }
                     }
+                }
+
+                if (deviceSettings.cacheDisconnectedComponentBattery && state.battery.isNotEmpty() &&
+                    !state.battery.hasSameState(previousState.battery)
+                ) {
+                    appleRepository.saveBattery(device.macAddress, state.battery)
                 }
 
                 if (previousState.caseLidOpen && !state.caseLidOpen) {
@@ -781,44 +804,31 @@ class LibrePodsService: Service() {
                     }
                     audioReleases.edit().remove(device.macAddress.value).apply()
                 }
-                if (state.controlStates != previousState.controlStates) updateListeningModes()
 
-                when {
-                    state.state != previousState.state -> {
-                        if (state.state == AccessoryState.Disconnected) {
-                            if (deviceSettings.alwaysConnectWhenAccessoryDisconnected && System.currentTimeMillis() - state.lastDisconnected > 5_000) {
-                                Log.d(TAG, "device ${device.macAddress.toRedactedString()} is now disconnected, connecting")
-                            }
-                        }
-
-                        if (MediaController.getMusicActive()) {
-                            attemptConnect("media")
+                if (state.state != previousState.state) {
+                    if (state.state == AccessoryState.Disconnected) {
+                        if (deviceSettings.alwaysConnectWhenAccessoryDisconnected && System.currentTimeMillis() - state.lastDisconnected > 5_000) {
+                            Log.d(TAG, "device ${device.macAddress.toRedactedString()} is now disconnected, connecting")
                         }
                     }
 
-                    state.caseLidOpen != previousState.caseLidOpen -> {
-                        if (state.caseLidOpen) {
-                            if (appDataRepository.settings.value.proximityCardSettings.requireBothBudsInCase) {
-                                val leftInCase = state.componentState.find { it.component == DeviceComponent.LEFT }?.status == ComponentStatus.IN_CASE ||
-                                    state.battery.find { it.component == BatteryComponent.LEFT }?.status == BatteryStatus.CHARGING ||
-                                    state.battery.find { it.component == BatteryComponent.LEFT }?.status == BatteryStatus.OPTIMIZED_CHARGING
+                    if (MediaController.getMusicActive()) {
+                        attemptConnect("media")
+                    }
+                }
 
-                                val rightInCase = state.componentState.find { it.component == DeviceComponent.RIGHT }?.status == ComponentStatus.IN_CASE ||
-                                    state.battery.find { it.component == BatteryComponent.RIGHT }?.status == BatteryStatus.CHARGING ||
-                                    state.battery.find { it.component == BatteryComponent.RIGHT }?.status == BatteryStatus.OPTIMIZED_CHARGING
+                if (state.caseLidOpen != previousState.caseLidOpen) {
+                    if (state.caseLidOpen) {
+                        if (appDataRepository.settings.value.proximityCardSettings.requireBothBudsInCase) {
+                            val leftInCase = state.componentState.find { it.component == DeviceComponent.LEFT }?.status == ComponentStatus.IN_CASE ||
+                                state.battery.find { it.component == BatteryComponent.LEFT }?.status == BatteryStatus.CHARGING ||
+                                state.battery.find { it.component == BatteryComponent.LEFT }?.status == BatteryStatus.OPTIMIZED_CHARGING
 
-                                if (leftInCase && rightInCase) {
-                                    proximityCardWindow.show(
-                                        name = device.metadata.value.name,
-                                        batteries = state.battery,
-                                        spec = AirPodsSpecs.getSpec(device.metadata.value.model),
-                                        onConnect = {
-                                            connectDevice(device)
-                                        },
-                                        airPodsConnected = device.connectionState.value == ConnectionState.CONNECTED
-                                    )
-                                } else proximityCardWindow.close()
-                            } else {
+                            val rightInCase = state.componentState.find { it.component == DeviceComponent.RIGHT }?.status == ComponentStatus.IN_CASE ||
+                                state.battery.find { it.component == BatteryComponent.RIGHT }?.status == BatteryStatus.CHARGING ||
+                                state.battery.find { it.component == BatteryComponent.RIGHT }?.status == BatteryStatus.OPTIMIZED_CHARGING
+
+                            if (leftInCase && rightInCase) {
                                 proximityCardWindow.show(
                                     name = device.metadata.value.name,
                                     batteries = state.battery,
@@ -828,196 +838,199 @@ class LibrePodsService: Service() {
                                     },
                                     airPodsConnected = device.connectionState.value == ConnectionState.CONNECTED
                                 )
-                            }
-                        } else proximityCardWindow.close()
-                    }
-                    state.capabilities != previousState.capabilities -> {
-                        Log.i(
-                            TAG,
-                            "capabilities changed for device ${device.macAddress.toRedactedString()}"
-                        )
-                        Log.d(TAG, "capabilities: ${state.capabilities}")
+                            } else proximityCardWindow.close()
+                        } else {
+                            proximityCardWindow.show(
+                                name = device.metadata.value.name,
+                                batteries = state.battery,
+                                spec = AirPodsSpecs.getSpec(device.metadata.value.model),
+                                onConnect = {
+                                    connectDevice(device)
+                                },
+                                airPodsConnected = device.connectionState.value == ConnectionState.CONNECTED
+                            )
+                        }
+                    } else proximityCardWindow.close()
+                }
 
-                        if (state.capabilities.isNotEmpty()) {
-                            appleRepository.saveCacheFromState(device.macAddress, state)
+                if (state.capabilities != previousState.capabilities) {
+                    Log.i(
+                        TAG,
+                        "capabilities changed for device ${device.macAddress.toRedactedString()}"
+                    )
+                    Log.d(TAG, "capabilities: ${state.capabilities}")
+                }
+
+                val batteryChanged = !state.battery.hasSameState(previousState.battery)
+                if (batteryChanged) {
+                    Log.i(
+                        TAG,
+                        "battery state changed for device ${device.macAddress.toRedactedString()}"
+                    )
+                    Log.d(TAG, "battery state: ${state.battery.format()}. prev: ${previousState.battery.format()}")
+
+                    Log.d(TAG, "updating widgets")
+                    updateWidgets()
+
+                    if (islandWindow.isVisible) {
+                        Log.d(TAG, "updating island window")
+                        val leftBattery = state.battery.find { it.component == BatteryComponent.LEFT }
+                        val rightBattery = state.battery.find { it.component == BatteryComponent.RIGHT }
+
+                        val displayBatteryLevel = listOfNotNull(leftBattery?.level, rightBattery?.level)
+                            .filter { it in 0..100 }.minOrNull() ?: 0
+
+                        islandWindow.updateBattery(displayBatteryLevel)
+                    }
+
+                    if (proximityCardWindow.isVisible) proximityCardWindow.updateBatteries(state.battery)
+
+
+                    // TODO:Shizuku
+                    /* Log.d(TAG, "updating bluetooth metadata")
+                    shizuku.setMetadata(
+                        device.macAddress.value,
+                        BluetoothMetadata.METADATA_UNTETHERED_CASE_BATTERY,
+                        state.battery.find { it.component == BatteryComponent.CASE }?.level.toString()
+                            .toByteArray()
+                    )
+                    shizuku.setMetadata(
+                        device.macAddress.value,
+                        BluetoothMetadata.METADATA_UNTETHERED_CASE_CHARGING,
+                        (if (state.battery.find { it.component == BatteryComponent.CASE }?.status == BatteryStatus.CHARGING
+                            || state.battery.find { it.component == BatteryComponent.CASE }?.status == BatteryStatus.OPTIMIZED_CHARGING
+                        ) "1" else "0").toByteArray()
+                    )
+                    shizuku.setMetadata(
+                        device.macAddress.value,
+                        BluetoothMetadata.METADATA_UNTETHERED_LEFT_BATTERY,
+                        state.battery.find { it.component == BatteryComponent.LEFT }?.level.toString()
+                            .toByteArray()
+                    )
+                    shizuku.setMetadata(
+                        device.macAddress.value,
+                        BluetoothMetadata.METADATA_UNTETHERED_LEFT_CHARGING,
+                        (if (state.battery.find { it.component == BatteryComponent.LEFT }?.status == BatteryStatus.CHARGING
+                            || state.battery.find { it.component == BatteryComponent.LEFT }?.status == BatteryStatus.OPTIMIZED_CHARGING
+                        ) "1" else "0").toByteArray()
+                    )
+                    shizuku.setMetadata(
+                        device.macAddress.value,
+                        BluetoothMetadata.METADATA_UNTETHERED_RIGHT_BATTERY,
+                        state.battery.find { it.component == BatteryComponent.RIGHT }?.level.toString()
+                            .toByteArray()
+                    )
+                    shizuku.setMetadata(
+                        device.macAddress.value,
+                        BluetoothMetadata.METADATA_UNTETHERED_RIGHT_CHARGING,
+                        (if (state.battery.find { it.component == BatteryComponent.RIGHT }?.status == BatteryStatus.CHARGING
+                            || state.battery.find { it.component == BatteryComponent.RIGHT }?.status == BatteryStatus.OPTIMIZED_CHARGING
+                        ) "1" else "0").toByteArray()
+                    ) */
+                }
+
+                if (state.componentState != previousState.componentState) {
+                    Log.i(
+                        TAG,
+                        "component state changed for device ${device.macAddress.toRedactedString()}"
+                    )
+                    Log.d(TAG, "component state: ${state.componentState}")
+
+                    val earDetectionCtrlCmdValue =
+                        state.controlStates[ControlCommandIdentifier.EAR_DETECTION_CONFIG]
+                            ?: byteArrayOf(0x01.toByte())
+                    Log.d(
+                        TAG,
+                        "ear detection control command value: ${earDetectionCtrlCmdValue.toHexString()}"
+                    )
+                    val earDetectionEnabled = earDetectionCtrlCmdValue.firstOrNull() == 0x01.toByte() || deviceSettings.earDetectionEnabled // temporary, cache broken (?)
+                    Log.d(TAG, "ear detection enabled: $earDetectionEnabled")
+                    if (earDetectionEnabled) {
+                        processComponentStateChange(
+                            device = device,
+                            previousComponentState = previousState.componentState,
+                            newComponentState = state.componentState,
+                            disconnectWhenNotWearing = deviceSettings.disconnectWhenNotWearing
+                        )
+                    }
+                }
+
+                if (state.controlStates != previousState.controlStates) {
+                    updateListeningModes()
+                    Log.i(
+                        TAG,
+                        "control states changed for device ${device.macAddress.toRedactedString()}"
+                    )
+                    Log.d(TAG, "control states: ${state.controlStates}")
+                }
+
+                if (batteryChanged || state.componentState != previousState.componentState ||
+                    state.controlStates != previousState.controlStates
+                ) {
+                    updateDeviceNotification(device = device)
+                }
+
+                if ((state.capabilities != previousState.capabilities && state.capabilities.isNotEmpty()) ||
+                    (state.controlStates != previousState.controlStates && state.controlStates.isNotEmpty())
+                ) {
+                    appleRepository.saveCacheFromState(device.macAddress, state)
+                }
+
+                if (state.conversationAwarenessState != previousState.conversationAwarenessState) {
+                    Log.i(
+                        TAG,
+                        "conversation awareness state changed for device ${device.macAddress.toRedactedString()}"
+                    )
+                    Log.d(
+                        TAG,
+                        "conversation awareness state: ${state.conversationAwarenessState}"
+                    )
+
+                    when (state.conversationAwarenessState) {
+                        1 -> {
+                            MediaController.startSpeaking()
+                            MediaController.duckVolume(
+                                deviceSettings.conversationAwarenessVolume.toInt()
+                            )
+                        }
+
+                        2 -> {
+                            // 1 and 2 both mean "started speaking"; only the first one records
+                            // the volume to come back to, so a sequence starting at 2 still restores
+                            MediaController.startSpeaking()
+                            MediaController.duckVolume(
+                                deviceSettings.conversationAwarenessReducedVolume.toInt()
+                            )
+                        }
+
+                        3 -> {
+                            MediaController.duckVolume(
+                                deviceSettings.conversationAwarenessVolume.toInt()
+                            )
+                        }
+
+                        6, 7, 8, 9 -> {
+                            MediaController.stopSpeaking()
                         }
                     }
+                }
 
-                    !state.battery.hasSameState(previousState.battery) -> {
+                if (state.currentHeartRate?.timestamp != previousState.currentHeartRate?.timestamp) {
+                    state.currentHeartRate?.let { heartRateSample ->
                         Log.i(
                             TAG,
-                            "battery state changed for device ${device.macAddress.toRedactedString()}"
+                            "current heart rate changed from device ${device.macAddress.toRedactedString()}"
                         )
-                        Log.d(TAG, "battery state: ${state.battery.format()}. prev: ${previousState.battery.format()}")
-
-                        Log.d(TAG, "updating widgets")
-                        updateWidgets()
-
-                        if (islandWindow.isVisible) {
-                            Log.d(TAG, "updating island window")
-                            val leftBattery = state.battery.find { it.component == BatteryComponent.LEFT }
-                            val rightBattery = state.battery.find { it.component == BatteryComponent.RIGHT }
-
-                            val leftLevel = leftBattery?.level ?: 0
-                            val rightLevel = rightBattery?.level ?: 0
-
-                            val displayBatteryLevel = when {
-                                leftLevel > 0 && rightLevel > 0 -> minOf(leftLevel, rightLevel)
-                                leftLevel > 0 -> leftLevel
-                                rightLevel > 0 -> rightLevel
-                                else -> 0
-                            }
-
-                            islandWindow.updateBattery(displayBatteryLevel)
-                        }
-
-                        if (proximityCardWindow.isVisible) proximityCardWindow.updateBatteries(state.battery)
-
-                        updateDeviceNotification(device = device)
-
-                        // TODO:Shizuku
-                        /* Log.d(TAG, "updating bluetooth metadata")
-                        shizuku.setMetadata(
-                            device.macAddress.value,
-                            BluetoothMetadata.METADATA_UNTETHERED_CASE_BATTERY,
-                            state.battery.find { it.component == BatteryComponent.CASE }?.level.toString()
-                                .toByteArray()
-                        )
-                        shizuku.setMetadata(
-                            device.macAddress.value,
-                            BluetoothMetadata.METADATA_UNTETHERED_CASE_CHARGING,
-                            (if (state.battery.find { it.component == BatteryComponent.CASE }?.status == BatteryStatus.CHARGING
-                                || state.battery.find { it.component == BatteryComponent.CASE }?.status == BatteryStatus.OPTIMIZED_CHARGING
-                            ) "1" else "0").toByteArray()
-                        )
-                        shizuku.setMetadata(
-                            device.macAddress.value,
-                            BluetoothMetadata.METADATA_UNTETHERED_LEFT_BATTERY,
-                            state.battery.find { it.component == BatteryComponent.LEFT }?.level.toString()
-                                .toByteArray()
-                        )
-                        shizuku.setMetadata(
-                            device.macAddress.value,
-                            BluetoothMetadata.METADATA_UNTETHERED_LEFT_CHARGING,
-                            (if (state.battery.find { it.component == BatteryComponent.LEFT }?.status == BatteryStatus.CHARGING
-                                || state.battery.find { it.component == BatteryComponent.LEFT }?.status == BatteryStatus.OPTIMIZED_CHARGING
-                            ) "1" else "0").toByteArray()
-                        )
-                        shizuku.setMetadata(
-                            device.macAddress.value,
-                            BluetoothMetadata.METADATA_UNTETHERED_RIGHT_BATTERY,
-                            state.battery.find { it.component == BatteryComponent.RIGHT }?.level.toString()
-                                .toByteArray()
-                        )
-                        shizuku.setMetadata(
-                            device.macAddress.value,
-                            BluetoothMetadata.METADATA_UNTETHERED_RIGHT_CHARGING,
-                            (if (state.battery.find { it.component == BatteryComponent.RIGHT }?.status == BatteryStatus.CHARGING
-                                || state.battery.find { it.component == BatteryComponent.RIGHT }?.status == BatteryStatus.OPTIMIZED_CHARGING
-                            ) "1" else "0").toByteArray()
-                        ) */
-                    }
-
-                    state.componentState != previousState.componentState -> {
-                        Log.i(
-                            TAG,
-                            "component state changed for device ${device.macAddress.toRedactedString()}"
-                        )
-                        Log.d(TAG, "component state: ${state.componentState}")
-
-                        val earDetectionCtrlCmdValue =
-                            state.controlStates[ControlCommandIdentifier.EAR_DETECTION_CONFIG]
-                                ?: byteArrayOf(0x01.toByte())
                         Log.d(
                             TAG,
-                            "ear detection control command value: ${earDetectionCtrlCmdValue.toHexString()}"
-                        )
-                        val earDetectionEnabled = earDetectionCtrlCmdValue[0] == 0x01.toByte() || deviceSettings.earDetectionEnabled // temporary, cache broken (?)
-                        Log.d(TAG, "ear detection enabled: $earDetectionEnabled")
-                        if (earDetectionEnabled) {
-                            processComponentStateChange(
-                                device = device,
-                                previousComponentState = previousState.componentState,
-                                newComponentState = state.componentState,
-                                disconnectWhenNotWearing = deviceSettings.disconnectWhenNotWearing
-                            )
-                        }
-
-                        Log.d(TAG, "updating notification")
-                        updateDeviceNotification(device = device)
-                    }
-
-                    state.controlStates != previousState.controlStates -> {
-                        Log.i(
-                            TAG,
-                            "control states changed for device ${device.macAddress.toRedactedString()}"
-                        )
-                        Log.d(TAG, "control states: ${state.controlStates}")
-
-                        if (state.controlStates.isNotEmpty()) {
-                            appleRepository.saveCacheFromState(device.macAddress, state)
-                        }
-
-                        Log.d(TAG, "updating notification")
-                        updateDeviceNotification(device = device)
-                    }
-
-                    state.conversationAwarenessState != previousState.conversationAwarenessState -> {
-                        Log.i(
-                            TAG,
-                            "conversation awareness state changed for device ${device.macAddress.toRedactedString()}"
-                        )
-                        Log.d(
-                            TAG,
-                            "conversation awareness state: ${state.conversationAwarenessState}"
+                            "current heart rate: ${heartRateSample.bpm} bpm, timestamp: ${heartRateSample.timestamp.toJavaInstant()}. processing."
                         )
 
-                        when (state.conversationAwarenessState) {
-                            1 -> {
-                                MediaController.startSpeaking()
-                                MediaController.duckVolume(
-                                    deviceSettings.conversationAwarenessVolume.toInt()
-                                )
-                            }
-
-                            2 -> {
-                                // 1 and 2 both mean "started speaking"; only the first one records
-                                // the volume to come back to, so a sequence starting at 2 still restores
-                                MediaController.startSpeaking()
-                                MediaController.duckVolume(
-                                    deviceSettings.conversationAwarenessReducedVolume.toInt()
-                                )
-                            }
-
-                            3 -> {
-                                MediaController.duckVolume(
-                                    deviceSettings.conversationAwarenessVolume.toInt()
-                                )
-                            }
-
-                            6, 7, 8, 9 -> {
-                                MediaController.stopSpeaking()
-                            }
-                        }
-                    }
-
-                    state.currentHeartRate?.timestamp != previousState.currentHeartRate?.timestamp -> {
-                        state.currentHeartRate?.let { heartRateSample ->
-                            Log.i(
-                                TAG,
-                                "current heart rate changed from device ${device.macAddress.toRedactedString()}"
-                            )
-                            Log.d(
-                                TAG,
-                                "current heart rate: ${heartRateSample.bpm} bpm, timestamp: ${heartRateSample.timestamp.toJavaInstant()}. processing."
-                            )
-
-                            processHeartRateSample(
-                                heartRateSample = heartRateSample,
-                                interval = state.heartRateInterval,
-                                alertThreshold = deviceSettings.hrmAlertThreshold
-                            )
-                        }
+                        processHeartRateSample(
+                            heartRateSample = heartRateSample,
+                            interval = state.heartRateInterval,
+                            alertThreshold = deviceSettings.hrmAlertThreshold
+                        )
                     }
                 }
                 previousState = state
@@ -1032,9 +1045,11 @@ class LibrePodsService: Service() {
             device.settings.collect { settings ->
                 if (settings != previousSettings) {
                     Log.i(TAG, "settings changed for device ${device.macAddress.toRedactedString()}")
-                    Log.d(TAG, "settings: $settings")
 
                     appleRepository.saveSettings(device.macAddress, settings)
+                    if (!settings.cacheDisconnectedComponentBattery && previousSettings.cacheDisconnectedComponentBattery) {
+                        appleRepository.saveBattery(device.macAddress, emptySet())
+                    }
                 }
                 previousSettings = settings
             }
@@ -1408,11 +1423,58 @@ class LibrePodsService: Service() {
         val old = earPresenceOf(previousComponentState)
         val new = earPresenceOf(newComponentState)
         val mac = device.macAddress
-        if (old == new || recentlyReleased(mac) || releaseJobs[mac]?.isActive == true) return
-        val session = mac to device.connectionNumber.value
+        if (recentlyReleased(mac) || releaseJobs[mac]?.isActive == true) return
         // BLE also reports ear changes while another host owns the audio.
         if (device.connectionState.value != ConnectionState.CONNECTED) return
+        val session = mac to device.connectionNumber.value
 
+        fun releaseAfter(delayMs: Long, allowQuickReturn: Boolean = false) {
+            pendingEarRelease.remove(mac)?.cancel()
+            pendingEarRelease[mac] = serviceCoroutineScope.launch {
+                delay(delayMs)
+                // A short stop with the lid open need not restart Bluetooth volume negotiation.
+                if (allowQuickReturn && device is AppleDevice && MediaController.pausedFor(session) &&
+                    device.state.value.caseLidOpen) {
+                    withTimeoutOrNull(8_000L - delayMs) {
+                        device.state.first { state ->
+                            !state.caseLidOpen && state.componentState.count { it.status == ComponentStatus.IN_CASE } == 2
+                        }
+                    }
+                }
+                if (!pendingEarRelease.remove(mac, coroutineContext.job) || recentlyReleased(mac) ||
+                    device.connectionState.value != ConnectionState.CONNECTED ||
+                    session.second != device.connectionNumber.value) return@launch
+                pendingResume.remove(mac)?.cancel()
+                releasedForEarDetection.add(mac)
+                device.disableAudio()
+                device.disconnectAudio()
+            }
+        }
+
+        if (old == new) {
+            if (new != EarPresence.NONE || !disconnectWhenNotWearing || device !is AppleDevice) return
+            if (mac in pendingResume.keys) {
+                if (newComponentState.count { it.status == ComponentStatus.IN_CASE } == 2) releaseAfter(750)
+                return
+            }
+            // Only warm up profiles we released ourselves. Playback still requires an in-ear event.
+            if (mac !in releasedForEarDetection || previousComponentState.count { it.status == ComponentStatus.IN_CASE } != 2 ||
+                newComponentState.none { it.status == ComponentStatus.OUT_OF_EAR } ||
+                !MediaController.pausedFor(session) || MediaController.getMusicActive()) return
+
+            val ready = CompletableDeferred<Unit>()
+            pendingResume[mac] = ready
+            if (!device.restoreAudioProfiles()) {
+                pendingResume.remove(mac, ready)
+                return
+            }
+            releasedForEarDetection.remove(mac)
+            if (MediaController.isMediaRoutedTo(mac)) ready.complete(Unit)
+            releaseAfter(10_000)
+            return
+        }
+
+        pendingEarRelease.remove(mac)?.cancel()
         Log.d(TAG, "earPresence: $old -> $new")
 
         // new != NONE because old!=new
@@ -1436,23 +1498,42 @@ class LibrePodsService: Service() {
                     TAG,
                     "User put in at least one component, enabling audio for device ${device.macAddress.toRedactedString()}"
                 )
-                releasedForEarDetection.remove(device.macAddress)
+                val early = pendingResume[mac]
+                val restoringAudio = releasedForEarDetection.remove(mac) || early != null
+                val ready = early ?: CompletableDeferred<Unit>()
                 device.enableAudio()
-                val ready = CompletableDeferred<Unit>()
-                pendingResume.put(mac, ready)?.cancel()
-                device.connectA2dp { ready.complete(Unit) }
+                if (early == null) {
+                    pendingResume[mac] = ready
+                    if (restoringAudio && device is AppleDevice && device.restoreAudioProfiles()) {
+                        if (MediaController.isMediaRoutedTo(mac)) ready.complete(Unit)
+                    } else {
+                        device.connectA2dp { ready.complete(Unit) }
+                    }
+                }
                 justEnabledA2dp = true
 
                 serviceCoroutineScope.launch {
                     try {
-                        val routed = withTimeoutOrNull(10_000) {
-                            ready.await()
-                            // Android can report A2DP before media leaves the phone speaker.
-                            while (pendingResume[mac] === ready && !MediaController.isMediaRoutedTo(mac)) delay(50)
-                        }
-                        if (routed == null) {
+                        if (withTimeoutOrNull(10_000) { ready.await() } == null) {
                             if (pendingResume.remove(mac, ready)) MediaController.forgetPause(mac)
                             return@launch
+                        }
+                        // A2DP can be connected while media is still routed to the speaker.
+                        if (restoringAudio) {
+                            // Wait only for a call profile that Android is already connecting.
+                            withTimeoutOrNull(1_000) {
+                                while (mac in headsetConnecting && pendingResume[mac] === ready) delay(50)
+                            }
+                            val routed = withTimeoutOrNull(3_000) {
+                                while (!MediaController.isMediaRoutedTo(mac)) {
+                                    if (pendingResume[mac] !== ready) return@withTimeoutOrNull
+                                    delay(50)
+                                }
+                            }
+                            if (routed == null) {
+                                if (pendingResume.remove(mac, ready)) MediaController.forgetPause(mac)
+                                return@launch
+                            }
                         }
                         synchronized(MediaController) {
                             if (pendingResume[mac] !== ready || recentlyReleased(mac) ||
@@ -1473,15 +1554,7 @@ class LibrePodsService: Service() {
             new == EarPresence.NONE -> {
                 pendingResume.remove(mac)?.cancel()
                 MediaController.sendPause(force = true, source = session)
-                if (disconnectWhenNotWearing) {
-                    Log.d(
-                        TAG,
-                        "Disconnecting audio for device ${device.macAddress.toRedactedString()} because user took out all components and disconnectWhenNotWearing is true"
-                    )
-                    releasedForEarDetection.add(device.macAddress)
-                    device.disableAudio()
-                    device.disconnectAudio()
-                }
+                if (disconnectWhenNotWearing) releaseAfter(750, allowQuickReturn = true)
             }
         }
 

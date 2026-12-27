@@ -33,6 +33,7 @@ data class AppleState(
     val capabilities: Set<CapabilityEntry> = emptySet(),
 
     val battery: Set<Battery> = emptySet(),
+    val lastBattery: Set<Battery> = emptySet(),
     val controlStates: Map<ControlCommandIdentifier, ByteArray> = emptyMap(),
 
     val magicKeys: Map<MagicKeyType, ByteArray> = emptyMap(),

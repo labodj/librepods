@@ -7,6 +7,7 @@ import me.kavishdevar.librepods.database.apple.AppleEntity
 import me.kavishdevar.librepods.core.devices.AppleMetadata
 import me.kavishdevar.librepods.core.devices.AppleSettings
 import me.kavishdevar.librepods.core.devices.AppleState
+import me.kavishdevar.librepods.core.devices.Battery
 
 //private const val TAG = "AppleRepository"
 class AppleRepository(
@@ -29,6 +30,10 @@ class AppleRepository(
 //        Log.d(TAG, "Saving AppleMetadata for $macAddress: $metadata")
         dao.updateMetadata(macAddress, metadata)
 //        Log.i(TAG, "Saved AppleMetadata for $macAddress: $metadata")
+    }
+
+    suspend fun saveBattery(macAddress: MacAddress, battery: Set<Battery>) {
+        dao.saveBattery(macAddress, battery)
     }
 
     suspend fun saveCache(macAddress: MacAddress, cache: AppleCache) {

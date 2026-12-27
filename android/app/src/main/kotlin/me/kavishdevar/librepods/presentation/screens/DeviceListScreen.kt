@@ -1,5 +1,6 @@
 package me.kavishdevar.librepods.presentation.screens
 
+import android.text.format.DateUtils
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -64,6 +65,7 @@ import me.kavishdevar.librepods.billing.BillingManager
 import me.kavishdevar.librepods.core.bluetooth.MacAddress
 import me.kavishdevar.librepods.core.bluetooth.aacp.types.ControlCommandIdentifier
 import me.kavishdevar.librepods.core.devices.AirPodsSpecs
+import me.kavishdevar.librepods.core.devices.BatteryStatus
 import me.kavishdevar.librepods.core.devices.AppleDevice
 import me.kavishdevar.librepods.core.devices.AppleMetadata
 import me.kavishdevar.librepods.core.devices.AppleState
@@ -470,11 +472,17 @@ fun DeviceListScreen(
                                                 val deviceState = deviceState as AppleState
                                                 val deviceMetadata = deviceMetadata as AppleMetadata
 
-                                                if (deviceState.battery.isNotEmpty()) {
+                                                val showHistory = connectionState == ConnectionState.DISCONNECTED &&
+                                                    deviceState.battery.isEmpty() && device is AppleDevice &&
+                                                    device.settings.collectAsState().value.cacheDisconnectedComponentBattery
+                                                val battery = if (showHistory) {
+                                                    deviceState.lastBattery.map { it.copy(status = BatteryStatus.DISCONNECTED) }.toSet()
+                                                } else deviceState.battery
+                                                if (battery.isNotEmpty()) {
 
                                                     val batteryRichText =
                                                         createAirPodsBatteryRichText(
-                                                            battery = deviceState.battery,
+                                                            battery = battery,
                                                             airPodsSpec = AirPodsSpecs.getSpec(
                                                                 deviceMetadata.model
                                                             )
@@ -485,6 +493,13 @@ fun DeviceListScreen(
                                                         inlineContent = batteryRichText.inlineContent,
                                                         style = MaterialTheme.typography.bodyMedium,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                if (showHistory && battery.isNotEmpty()) {
+                                                    Text(
+                                                        text = stringResource(R.string.last_battery_reading,
+                                                            DateUtils.getRelativeTimeSpanString(battery.minOf { it.timestamp })),
+                                                        style = MaterialTheme.typography.bodySmall
                                                     )
                                                 }
                                                 if (connectionState == ConnectionState.DISCONNECTED || connectionState == ConnectionState.AVAILABLE) {
@@ -513,15 +528,16 @@ fun DeviceListScreen(
                                 val conversationAwarenessCapability = AirPodsSpecs.getSpec(deviceMetadata.model).baseCapabilities.contains(BaseCapability.CONVERSATION_AWARENESS)
                                 val hrmCapability = AirPodsSpecs.getSpec(deviceMetadata.model).baseCapabilities.contains(BaseCapability.HRM)
 
-                                if (conversationAwarenessCapability || hrmCapability) {
+                                if (listeningModeCapability || conversationAwarenessCapability || hrmCapability) {
                                     StyledList {
                                         if (listeningModeCapability) {
                                             styledListItem(
                                                 content = {
                                                     NoiseControlSettings(
                                                         modifier = Modifier.padding(vertical = 8.dp).height(64.dp),
-                                                        showOffListeningMode = deviceState.controlStates[ControlCommandIdentifier.LISTENING_MODE]?.get(0) == 1.toByte(),
-                                                        noiseControlModeValue = deviceState.controlStates[ControlCommandIdentifier.LISTENING_MODE]?.get(0)?.toInt() ?: 2,
+                                                        showAdaptive = BaseCapability.ADAPTIVE_AUDIO in AirPodsSpecs.getSpec(deviceMetadata.model).baseCapabilities,
+                                                        showOffListeningMode = deviceState.controlStates[ControlCommandIdentifier.ALLOW_OFF_OPTION]?.firstOrNull() == 1.toByte(),
+                                                        noiseControlModeValue = deviceState.controlStates[ControlCommandIdentifier.LISTENING_MODE]?.firstOrNull()?.toInt() ?: 2,
                                                         onNoiseControlModeChanged = { newMode ->
                                                             CoroutineScope(Dispatchers.IO).launch {
                                                                 (device as AppleDevice).setControlCommand(
@@ -530,7 +546,7 @@ fun DeviceListScreen(
                                                                 )
                                                             }
                                                         },
-                                                        adaptiveStrength = deviceState.controlStates[ControlCommandIdentifier.AUTO_ANC_STRENGTH]?.get(0)?.toInt() ?: 50,
+                                                        adaptiveStrength = deviceState.controlStates[ControlCommandIdentifier.AUTO_ANC_STRENGTH]?.firstOrNull()?.toInt() ?: 50,
                                                         onAdaptiveStrengthChanged = {
                                                             CoroutineScope(Dispatchers.IO).launch {
                                                                 (device as AppleDevice).setControlCommand(
@@ -547,7 +563,7 @@ fun DeviceListScreen(
                                         if (conversationAwarenessCapability) {
                                             styledToggle(
                                                 label = stringResource(R.string.conversation_awareness),
-                                                checked = deviceState.controlStates[ControlCommandIdentifier.CONVERSATION_DETECT_CONFIG]?.get(
+                                                checked = deviceState.controlStates[ControlCommandIdentifier.CONVERSATION_DETECT_CONFIG]?.getOrNull(
                                                     0
                                                 ) == 1.toByte(),
                                                 onCheckedChange = { newMode: Boolean ->

@@ -227,6 +227,23 @@ class AppleDevice(
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.CINNAMON_BUN)
+    private fun hasBluetoothAssociation(): Boolean {
+        val manager = context.getSystemService(CompanionDeviceManager::class.java)
+        return manager?.myAssociations?.any {
+            it.deviceMacAddress?.toString().equals(macAddress.value, true)
+        } == true
+    }
+
+    fun restoreAudioProfiles(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) return false
+        return try {
+            hasBluetoothAssociation() && bluetoothDevice.connect() == BluetoothStatusCodes.SUCCESS
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
     suspend fun connectManually() {
         if (!_manualConnectPending.compareAndSet(false, true)) return
         try {
@@ -235,10 +252,7 @@ class AppleDevice(
                 val connected = bluetoothDevice.isConnected(BluetoothDevice.TRANSPORT_BREDR)
                 if (connected) connect()
 
-                val manager = context.getSystemService(CompanionDeviceManager::class.java)
-                val associated = manager?.myAssociations?.any {
-                    it.deviceMacAddress?.toString().equals(macAddress.value, true)
-                } == true
+                val associated = hasBluetoothAssociation()
                 if (connected) {
                     if (associated) bluetoothDevice.connect()
                     return
@@ -354,7 +368,7 @@ class AppleDevice(
     }
 
     fun toggleListeningMode(modeBit: Int) {
-        val currentByte = state.value.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]?.get(0)?.toInt() ?: 0
+        val currentByte = state.value.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]?.firstOrNull()?.toInt() ?: return
         val newValue = if ((currentByte and modeBit) != 0) {
             val temp = currentByte and modeBit.inv()
             if (countEnabledModes(temp) >= 2) temp else currentByte

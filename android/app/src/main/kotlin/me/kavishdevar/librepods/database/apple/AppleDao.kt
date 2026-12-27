@@ -8,6 +8,7 @@ import me.kavishdevar.librepods.core.bluetooth.MacAddress
 import me.kavishdevar.librepods.core.data.apple.AppleCache
 import me.kavishdevar.librepods.core.devices.AppleMetadata
 import me.kavishdevar.librepods.core.devices.AppleSettings
+import me.kavishdevar.librepods.core.devices.Battery
 
 @Dao
 interface AppleDao {
@@ -36,6 +37,13 @@ interface AppleDao {
     @Transaction
     suspend fun saveCache(macAddress: MacAddress, cache: AppleCache) {
         val device = get(macAddress)?: AppleEntity(macAddress = macAddress, settings = AppleSettings(), metadata = AppleMetadata(), cache = cache)
-        upsert(device.copy(cache = cache))
+        upsert(device.copy(cache = cache.copy(lastBattery = device.cache.lastBattery)))
+    }
+
+    @Transaction
+    suspend fun saveBattery(macAddress: MacAddress, battery: Set<Battery>) {
+        val device = get(macAddress) ?: return
+        if (battery.isNotEmpty() && !device.settings.cacheDisconnectedComponentBattery) return
+        upsert(device.copy(cache = device.cache.copy(lastBattery = battery)))
     }
 }

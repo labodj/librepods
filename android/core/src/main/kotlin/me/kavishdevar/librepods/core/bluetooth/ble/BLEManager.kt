@@ -180,10 +180,12 @@ class BLEManager(
         }
 
         if (reportDelay <= 0 || scanCallback !== callback) return
-        val interval = reportDelay.milliseconds
+        val activeInterval = reportDelay
         flushJob = scope.launch {
             while (isActive) {
-                delay(interval)
+                val now = SystemClock.elapsedRealtime()
+                val recent = lastSeenMap.values.any { now - it < timeoutDuration.inWholeMilliseconds }
+                delay(flushInterval(activeInterval, recent).milliseconds)
                 try {
                     bleScanner.flushPendingScanResults(callback)
                 } catch (e: Exception) {
@@ -550,3 +552,6 @@ class BLEManager(
             }
     }
 }
+
+internal fun flushInterval(interval: Long, recent: Boolean): Long =
+    if (recent || interval <= 0) interval else interval.coerceAtLeast(1_000)
