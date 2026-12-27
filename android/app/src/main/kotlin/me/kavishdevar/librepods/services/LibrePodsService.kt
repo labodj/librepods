@@ -1415,7 +1415,7 @@ class LibrePodsService: Service() {
                 )
             }
         }
-        appWidgetManager.updateAppWidget(widgetIds, remoteViews)
+        appWidgetManager.updateAppWidget(widgetIds, BatteryWidget.layouts(remoteViews, widgetMobileBatteryEnabled))
     }
 
     private fun processComponentStateChange(
