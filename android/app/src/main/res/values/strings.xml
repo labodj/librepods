@@ -436,6 +436,9 @@
     <string name="black_background">Black background</string>
     <string name="palette_style">Palette Style</string>
     <string name="battery_not_available">Battery info not available</string>
+    <string name="android_assistant">Default Android assistant</string>
+    <string name="gemini_live_widget">Gemini Live (widget)</string>
+    <string name="live_unavailable">Gemini Live widget unavailable</string>
     <string name="last_battery_reading">Last known charge · %1$s</string>
     <string name="not_connected">Not connected</string>
     <string name="hue">Hue</string>

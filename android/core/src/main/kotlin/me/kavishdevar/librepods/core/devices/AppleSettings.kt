@@ -6,6 +6,10 @@ import me.kavishdevar.librepods.core.data.StemAction
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 
+// Keep the names stored by earlier test builds. Only the default assistant and Live are offered.
+@Serializable
+enum class AssistantTarget { SYSTEM, CHATGPT_VOICE, GEMINI, GEMINI_LIVE }
+
 @Serializable
 data class AppleSettings(
     val disconnectWhenNotWearing: Boolean = true, // disconnect_when_not_wearing
@@ -22,6 +26,9 @@ data class AppleSettings(
 
     val leftLongPressAction: StemAction = StemAction.CYCLE_listening_mode_MODES, // left_long_press_action
     val rightLongPressAction: StemAction = StemAction.CYCLE_listening_mode_MODES, // right_long_press_action
+
+    val leftAssistant: AssistantTarget = AssistantTarget.SYSTEM,
+    val rightAssistant: AssistantTarget = AssistantTarget.SYSTEM,
 
     val showIslandPopup: Boolean = true, // show_island_popup
     val showBottomSheetPopup: Boolean = true, // show_bottom_sheet_popup

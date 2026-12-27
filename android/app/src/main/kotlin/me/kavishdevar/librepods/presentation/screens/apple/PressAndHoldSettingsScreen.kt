@@ -43,6 +43,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import me.kavishdevar.librepods.R
 import me.kavishdevar.librepods.core.bluetooth.aacp.types.ControlCommandIdentifier
 import me.kavishdevar.librepods.core.data.StemAction
+import me.kavishdevar.librepods.core.devices.AssistantTarget
 import me.kavishdevar.librepods.core.devices.AirPodsSpecs
 import me.kavishdevar.librepods.core.devices.BaseCapability
 import me.kavishdevar.librepods.presentation.components.primitives.StyledButton
@@ -116,6 +117,26 @@ fun LongPress(
                     },
                     enabled = uiState.isPremium
                 )
+            }
+
+            if (uiState.isPremium && longPressAction == StemAction.DIGITAL_ASSISTANT) {
+                val left = side == "left"
+                val selected = if (left) settings.leftAssistant else settings.rightAssistant
+                Spacer(modifier = Modifier.height(16.dp))
+                StyledList(title = stringResource(R.string.digital_assistant)) {
+                    listOf(AssistantTarget.SYSTEM, AssistantTarget.GEMINI_LIVE).forEach { target ->
+                        val live = target == AssistantTarget.GEMINI_LIVE
+                        styledListItem(
+                            contentText = stringResource(if (live) R.string.gemini_live_widget else R.string.android_assistant),
+                            selected = (selected == AssistantTarget.GEMINI_LIVE) == live,
+                            onClick = {
+                                viewModel.updateSettings {
+                                    if (left) it.copy(leftAssistant = target) else it.copy(rightAssistant = target)
+                                }
+                            }
+                        )
+                    }
+                }
             }
 
             if (!uiState.isPremium) {

@@ -90,6 +90,14 @@
         </receiver>
 
         <activity
+            android:name=".presentation.activities.VoiceWidgetActivity"
+            android:launchMode="singleTask"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <activity
             android:name=".presentation.activities.AssistantActivity"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
@@ -207,6 +215,7 @@
 
     </application>
     <queries>
+        <package android:name="com.google.android.apps.bard" />
         <package android:name="com.google.android.apps.healthdata" />
     </queries>
 </manifest>

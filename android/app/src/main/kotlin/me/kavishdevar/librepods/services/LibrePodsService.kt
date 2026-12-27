@@ -77,6 +77,7 @@ import me.kavishdevar.librepods.core.devices.AirPodsSpecs
 import me.kavishdevar.librepods.core.devices.AppleDevice
 import me.kavishdevar.librepods.core.devices.AppleSettings
 import me.kavishdevar.librepods.core.devices.AppleState
+import me.kavishdevar.librepods.core.devices.AssistantTarget
 import me.kavishdevar.librepods.core.devices.BaseCapability
 import me.kavishdevar.librepods.core.devices.BatteryComponent
 import me.kavishdevar.librepods.core.devices.BatteryStatus
@@ -91,6 +92,7 @@ import me.kavishdevar.librepods.core.utils.redactMac
 import me.kavishdevar.librepods.data.app.LibrePodsIntents
 import me.kavishdevar.librepods.presentation.activities.AssistantActivity
 import me.kavishdevar.librepods.presentation.activities.MainActivity
+import me.kavishdevar.librepods.presentation.activities.VoiceWidgetActivity
 import me.kavishdevar.librepods.presentation.overlays.IslandType
 import me.kavishdevar.librepods.presentation.overlays.IslandWindow
 import me.kavishdevar.librepods.presentation.overlays.ProximityCardWindow
@@ -740,7 +742,9 @@ class LibrePodsService: Service() {
                     val settings = device.settings.value
                     val action = if (event.bud == StemPressBud.LEFT) settings.leftLongPressAction else settings.rightLongPressAction
                     if (action == StemAction.DIGITAL_ASSISTANT) {
-                        val intent = Intent(this@LibrePodsService, AssistantActivity::class.java)
+                        val target = if (event.bud == StemPressBud.LEFT) settings.leftAssistant else settings.rightAssistant
+                        val activity = if (target == AssistantTarget.GEMINI_LIVE) VoiceWidgetActivity::class.java else AssistantActivity::class.java
+                        val intent = Intent(this@LibrePodsService, activity)
                         try {
                             startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         } catch (e: SecurityException) {
