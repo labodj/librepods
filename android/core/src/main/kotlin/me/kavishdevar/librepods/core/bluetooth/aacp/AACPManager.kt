@@ -149,7 +149,7 @@ class AACPManager(private val device: AppleDevice) {
                 Log.i(TAG, "starting to read data...")
 
                 val buffer = ByteArray(maxOf(4096, socket.maxReceivePacketSize))
-                while (socket.isConnected) {
+                while (ownsSocket(socket) && socket.isConnected) {
                     try {
                         val bytesRead = socket.inputStream.read(buffer)
                         var data: ByteArray
@@ -165,13 +165,15 @@ class AACPManager(private val device: AppleDevice) {
                             }
 
                         } else if (bytesRead == -1) {
-                            Log.i("AirPodsService", "socket closed (bytesRead = -1)")
+                            Log.i(TAG, "AACP closed by peer")
+                            break
                         }
                     } catch (e: Exception) {
-                        Log.i(TAG, "Error reading data, we have probably disconnected.")
-                        e.printStackTrace()
+                        Log.i(TAG, "AACP read failed", e)
+                        break
                     }
                 }
+                initialization.cancel()
             }
         }
         return true
