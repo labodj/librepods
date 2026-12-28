@@ -28,9 +28,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.visible
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,7 +44,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -50,6 +51,7 @@ import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,6 +76,7 @@ import kotlin.math.sqrt
 @Composable
 fun BatteryIndicator(
     battery: Battery,
+    modifier: Modifier = Modifier,
     showLabel: Boolean = true,
     surfaceColor: Color = Color.Unspecified,
     showIcon: Boolean = true
@@ -97,14 +100,14 @@ fun BatteryIndicator(
     }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .background(if (surfaceColor.isSpecified) surfaceColor else if (design.colorStyle == ColorStyle.Custom) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainer) // just for haze to work
-            .padding(4.dp)
+            .padding(vertical = 2.dp)
             .visible(battery.level in 0..100),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
-            modifier = Modifier.padding(bottom = 4.dp),
+            modifier = Modifier.weight(1f, fill = false).padding(bottom = 4.dp),
             contentAlignment = Alignment.Center
         ) {
             if (LocalDebugMode.current ){
@@ -121,17 +124,11 @@ fun BatteryIndicator(
             val optimizedLimit = 0.8f
             val progress = battery.level / 100f
 
-            Canvas(modifier = Modifier.size(34.dp)) {
+            Canvas(modifier = Modifier.sizeIn(maxWidth = 34.dp, maxHeight = 34.dp).aspectRatio(1f)) {
                 val startAngle = -90f
                 val stroke = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
-                val inset = strokeWidthPx / 2
-                Rect(
-                    left = inset,
-                    top = inset,
-                    right = size.width - inset,
-                    bottom = size.height - inset
-                )
                 val radius = size.minDimension / 2
+                if (radius <= strokeWidthPx) return@Canvas
 
                 if (battery.status == BatteryStatus.OPTIMIZED_CHARGING) {
                     drawArc(
@@ -169,8 +166,9 @@ fun BatteryIndicator(
                     val startX = outerX - normX * strokeWidthPx / 2
                     val startY = outerY - normY * strokeWidthPx / 2
 
-                    val endX = center.x - normX * gapFromCenterPx
-                    val endY = center.y - normY * gapFromCenterPx
+                    val gap = min(gapFromCenterPx, arcRadius)
+                    val endX = center.x - normX * gap
+                    val endY = center.y - normY * gap
 
                     drawLine(
                         color = if (battery.level >= 80) batteryFillColor else trackColor,
@@ -235,6 +233,7 @@ fun BatteryIndicator(
                     text = richText.text,
                     inlineContent = richText.inlineContent,
                     style = MaterialTheme.typography.labelMedium,
+                    textAlign = TextAlign.Center,
                     color = color,
                 )
             }

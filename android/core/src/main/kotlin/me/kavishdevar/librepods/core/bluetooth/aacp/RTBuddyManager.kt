@@ -16,6 +16,12 @@ class RTBuddyManager(
 ) {
     companion object {
         private const val TAG = "RTBuddyManager"
+        private const val SENSOR_TAG = "LabSensor"
+        private val heartServices = setOf(
+            SensorServiceType.HEARTRATE,
+            SensorServiceType.HEARTRATEv2,
+            SensorServiceType.HEARTRATE_COMMAND
+        )
     }
 
     private var sequence = 0
@@ -28,6 +34,18 @@ class RTBuddyManager(
 
     private fun observeSequence(data: SensorDataWX) {
         Log.d(TAG, "Received SensorDataWX seq=${data.seq}")
+        if (!Log.isLoggable(SENSOR_TAG, Log.DEBUG)) return
+
+        // Local opt-in trace. Keep the envelopes, never the readings or descriptors.
+        fun report(field: Int, service: SensorServiceType, size: Int = 0) {
+            if (service in heartServices) {
+                Log.d(SENSOR_TAG, "rx field=$field service=${service.number} size=$size type=${data.logType}")
+            }
+        }
+        data.sensorDescriptorList.forEach { report(5, it.service, it.sensorDescriptor.size()) }
+        if (data.hasCommand()) report(7, data.command.service, data.command.payload.size())
+        if (data.hasStartAck()) report(9, data.startAck.service)
+        data.commandAckList.forEach { report(12, it.service) }
     }
 
     fun handlePacket(packet: RTBuddyPacket) {
@@ -84,7 +102,11 @@ class RTBuddyManager(
     fun setSensorServiceReportInterval(sensorServiceType: SensorServiceType, interval: Duration): Boolean = sendSensorServiceSetting(
         service = sensorServiceType,
         configuration = byteArrayOf(0x01) + interval.toMicrosUINT32LE()
-    )
+    ).also { sent ->
+        if (Log.isLoggable(SENSOR_TAG, Log.DEBUG) && sensorServiceType in heartServices) {
+            Log.d(SENSOR_TAG, "tx field=8 service=${sensorServiceType.number} intervalUs=${interval.inWholeMicroseconds} sent=$sent")
+        }
+    }
 }
 
 private fun Duration.toMicrosUINT32LE(): ByteArray {

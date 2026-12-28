@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -65,8 +64,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.launch
 import me.kavishdevar.librepods.R
@@ -153,13 +154,16 @@ fun ProximityCardContent(
     val widthDp = with(density) { settings.width.toDp() }
     val heightDp = with(density) { settings.height.toDp() }
     val borderRadiusDp = with(density) { settings.borderRadius.toDp() }
+    // The card size is stored in pixels. Leave room for the charge levels on denser screens.
+    val compact = heightDp < 256.dp || density.fontScale > 1.3f
+    val inset = if (compact) 8.dp else 16.dp
 
     val shape = RoundedCornerShape(borderRadiusDp)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
+            .padding(if (compact) 4.dp else 16.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
         AnimatedVisibility(
@@ -218,7 +222,7 @@ fun ProximityCardContent(
                             tint = textColor,
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .offset(x = (-24).dp, y = 24.dp)
+                                .offset(x = -inset, y = inset)
                                 .clickable(
                                     onClick = {
                                         coroutineScope.launch {
@@ -237,17 +241,19 @@ fun ProximityCardContent(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(28.dp),
-                    verticalArrangement = Arrangement.spacedBy(24.dp),
+                        .padding(inset),
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
                         text = name,
                         style = MaterialTheme.typography.headlineSmallEmphasized.copy(fontWeight = FontWeight.SemiBold),
+                        fontSize = 20.sp,
+                        lineHeight = if (compact) 24.sp else 32.sp,
                         color = textColor,
-                        maxLines = 2,
-                        softWrap = true,
-                        modifier = Modifier.padding(horizontal = 32.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = if (settings.showCloseButton) 36.dp else 0.dp),
                         textAlign = TextAlign.Center
                     )
 
@@ -274,11 +280,12 @@ fun ProximityCardContent(
                     }
 
                     AnimatedVisibility(settings.showConnectButton && !airPodsConnected) {
+                        val labelHeight = with(density) { MaterialTheme.typography.bodyMedium.lineHeight.toDp() }
                         StyledButton(
                             onClick = onConnect,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp),
+                                .height(maxOf(48.dp, labelHeight + 20.dp)),
                             materialButtonStyle = MaterialButtonStyle.Outlined
                         ) {
                             Text(
@@ -341,53 +348,14 @@ private fun VideoBatteryLayout(
                     .height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (singleDisplayed) {
-                        BatteryIndicator(
-                            battery = left,
-                            surfaceColor = surfaceColor,
-                            showIcon = false
-                        )
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            if (left != null) {
-                                BatteryIndicator(
-                                    battery = left,
-                                    surfaceColor = surfaceColor
-                                )
-                            }
-
-                            if (left != null && right != null) {
-                                Spacer(modifier = Modifier.width(16.dp))
-                            }
-
-                            if (right != null) {
-                                BatteryIndicator(
-                                    battery = right,
-                                    surfaceColor = surfaceColor
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (case != null) {
-                        BatteryIndicator(
-                            battery = case,
-                            surfaceColor = surfaceColor,
-                            showIcon = !singleDisplayed
-                        )
-                    }
+                val levels = if (singleDisplayed) listOfNotNull(left, case) else listOfNotNull(left, right, case)
+                levels.forEach { battery ->
+                    BatteryIndicator(
+                        battery = battery,
+                        modifier = Modifier.weight(1f, fill = false),
+                        surfaceColor = surfaceColor,
+                        showIcon = !singleDisplayed
+                    )
                 }
             }
         }

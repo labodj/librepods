@@ -39,6 +39,7 @@ object MediaController {
     private lateinit var audioManager: AudioManager
     private var iPausedTheMedia = false
     private var pausedBy: Pair<MacAddress, Int>? = null
+    private var pauseObserved = false
 
     @Synchronized
     fun pausedFor(source: Pair<MacAddress, Int>) = iPausedTheMedia && pausedBy == source
@@ -115,9 +116,22 @@ object MediaController {
         audioManager.registerAudioPlaybackCallback(cb, null)
     }
 
+    @Synchronized
+    private fun observePause(configs: List<AudioPlaybackConfiguration>) {
+        val source = pausedBy ?: return
+        val playing = configs.any {
+            it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA &&
+                it.audioAttributes.contentType != AudioAttributes.CONTENT_TYPE_SONIFICATION
+        }
+        // Once playback restarts, a later pause belongs to the player.
+        if (pauseObserved && playing) forgetPause(source.first)
+        pauseObserved = !playing
+    }
+
     val cb = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
             super.onPlaybackConfigChanged(configs)
+            if (configs != null) observePause(configs)
             val now = SystemClock.uptimeMillis()
             val isActive = audioManager.isMusicActive
             Log.d("MediaController", "Playback config changed, iPausedTheMedia: $iPausedTheMedia, isActive: $isActive, pausedForOtherDevice: $pausedForOtherDevice, lastKnownIsMusicActive: $lastKnownIsMusicActive")
@@ -292,6 +306,7 @@ object MediaController {
         Log.d("MediaController", "Sending pause with iPausedTheMedia: $iPausedTheMedia, userPlayedTheMedia: $userPlayedTheMedia, isMusicActive: ${audioManager.isMusicActive}, force: $force")
         if ((audioManager.isMusicActive) && (!userPlayedTheMedia || force)) {
             pausedBy = source
+            pauseObserved = false
             iPausedTheMedia = true
             userPlayedTheMedia = false
             audioManager.dispatchMediaKeyEvent(
@@ -404,54 +419,45 @@ object MediaController {
     fun duckVolume(volumePercent: Int) {
         val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        val ceiling = initialVolume ?: current
-        smoothVolumeTransition(current, minOf(maxVolume * volumePercent / 100, ceiling))
+        // The first report we see can be level 2 or 3. A new burst can also
+        // interrupt the previous restore, in which case we keep its target.
+        val original = initialVolume?.takeIf { current == expectedVolume } ?: current
+        initialVolume = original
+        smoothVolumeTransition(current, minOf(maxVolume * volumePercent / 100, original))
     }
-
-    @Synchronized
-    fun startSpeaking() {
-        if (initialVolume == null) {
-            initialVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        }
-
-        Log.d(
-            "MediaController",
-            "Starting speaking, initial volume: $initialVolume",
-        )
-    }
-
 
     @Synchronized
     fun stopSpeaking() {
         val original = initialVolume ?: return
-
-        smoothVolumeTransition(
-            audioManager.getStreamVolume(AudioManager.STREAM_MUSIC),
-            original,
-        )
-
-        initialVolume = null
+        smoothVolumeTransition(expectedVolume, original, restoring = true)
     }
 
-    // Bumped by every transition; a stale one stops instead of finishing. Without this, a ramp still
-    // running towards the ducked level could finish after the restore and leave the volume there.
-    @Volatile
+    private var expectedVolume = 0
     private var volumeTransitionGeneration = 0
 
-    private fun smoothVolumeTransition(fromVolume: Int, toVolume: Int) {
+    private fun smoothVolumeTransition(fromVolume: Int, toVolume: Int, restoring: Boolean = false) {
         Log.d("MediaController", "Smooth volume transition from $fromVolume to $toVolume")
         val step = if (fromVolume < toVolume) 1 else -1
         val delay = 50L
-        var currentVolume = fromVolume
+        expectedVolume = fromVolume
         val generation = ++volumeTransitionGeneration
 
         handler.post(object : Runnable {
-            override fun run() {
+            override fun run(): Unit = synchronized(MediaController) {
                 if (generation != volumeTransitionGeneration) return
-                if (currentVolume != toVolume) {
-                    currentVolume += step
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, currentVolume, 0)
+                // Leave a manual volume change alone, including during a fade.
+                if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) != expectedVolume) {
+                    initialVolume = null
+                    return
+                }
+                if (expectedVolume != toVolume) {
+                    expectedVolume += step
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, expectedVolume, 0)
+                }
+                if (expectedVolume != toVolume) {
                     handler.postDelayed(this, delay)
+                } else if (restoring) {
+                    initialVolume = null
                 }
             }
         })

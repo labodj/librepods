@@ -141,7 +141,7 @@ class AppleViewModel(
     )
 
     fun disconnect() = device.disconnect()
-    fun recordings(): List<Recording> = recordingRepository.recordings()
+    val recordings = recordingRepository.savedRecordings
 
     fun setControlCommand(identifier: ControlCommandIdentifier, value: ByteArray): Boolean =
         device.setControlCommand(identifier, value)
@@ -172,6 +172,12 @@ class AppleViewModel(
     fun startRecording() = device.startRecording(recordingRepository.createRecording())
     fun stopRecording() = device.stopRecording()
 
+    fun deleteRecording(recording: Recording, onFailure: () -> Unit) {
+        viewModelScope.launch {
+            if (!recordingRepository.delete(recording)) onFailure()
+        }
+    }
+
     fun toggleListeningMode(modeBit: Int) = device.toggleListeningMode(modeBit)
 
     fun setLongPressAction(side: String, action: StemAction) = device.setLongPressAction(side, action)
@@ -179,6 +185,7 @@ class AppleViewModel(
     fun renameDevice(newName: String) = device.renameDevice(newName)
 
 
+    val headTracking get() = device.headTracking
     fun startHeadTracking() = device.startHeadTracking()
     fun stopHeadTracking() = device.stopHeadTracking()
 
