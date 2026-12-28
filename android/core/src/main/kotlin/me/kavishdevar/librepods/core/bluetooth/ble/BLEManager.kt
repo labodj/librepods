@@ -46,9 +46,6 @@ class BLEManager(
     private var reportDelay: Long,
 
     private val getDevices: () -> Map<MacAddress, Device<*, *, *>>,
-
-    private var irkMap: Map<MacAddress, ByteArray>,
-    private var encKeyMap: Map<MacAddress, ByteArray>,
 ) {
     companion object {
         private const val TAG = "BLEManager"
@@ -58,9 +55,11 @@ class BLEManager(
         context.getSystemService(BluetoothManager::class.java)?.adapter
     }
 
+    private val irkMap = ConcurrentHashMap<MacAddress, ByteArray>()
+    private val encKeyMap = ConcurrentHashMap<MacAddress, ByteArray>()
     private val rpasByPublicMac = mutableMapOf<MacAddress, MutableSet<MacAddress>>()
     private val caseAddressByPublicMac = mutableMapOf<MacAddress, MutableSet<MacAddress>>()
-    private val rejectedRandomMac = mutableSetOf<MacAddress>()
+    private val rejectedRandomMac = ConcurrentHashMap.newKeySet<MacAddress>()
 
     private val lastSeenMap = ConcurrentHashMap<MacAddress, Long>()
     private var connectionTimeoutJob: Job? = null
@@ -214,13 +213,13 @@ class BLEManager(
         }
     }
 
-    fun updateIrkMap(irkMap: Map<MacAddress, ByteArray>) {
-        this.irkMap = irkMap
+    fun updateIrk(mac: MacAddress, irk: ByteArray) {
+        irkMap[mac] = irk
         rejectedRandomMac.clear()
     }
 
-    fun updateEncKeyMap(encKeyMap: Map<MacAddress, ByteArray>) {
-        this.encKeyMap = encKeyMap
+    fun updateEncKey(mac: MacAddress, key: ByteArray) {
+        encKeyMap[mac] = key
         rejectedRandomMac.clear()
     }
 
@@ -253,6 +252,8 @@ class BLEManager(
             return
         }
 
+        // Nearby devices rotate their addresses even while the service stays alive.
+        if (rejectedRandomMac.size >= 256) rejectedRandomMac.clear()
         rejectedRandomMac.add(macAddress)
     }
 
@@ -271,13 +272,11 @@ class BLEManager(
                 if (verifyRPA(bleMac.value, irk)) {
                     Log.i(TAG, "new RPA verified for device ${macAddress.toRedactedString()}")
                     deviceMac = macAddress
-                    rpasByPublicMac.getOrPut(macAddress) { mutableSetOf() }.add(bleMac)
+                    val addresses = rpasByPublicMac.getOrPut(macAddress) { mutableSetOf() }
+                    if (addresses.size >= 2) addresses.remove(addresses.first())
+                    addresses.add(bleMac)
                 }
             }
-        }
-
-        if (deviceMac == null) {
-            rejectedRandomMac.add(bleMac)
         }
 
         return devices[deviceMac]?.macAddress
@@ -288,7 +287,8 @@ class BLEManager(
         publicMac: MacAddress,
         data: ByteArray
     ) {
-        lastSeenMap[publicMac] = SystemClock.elapsedRealtime()
+        // The last 16 bytes follow the public fields through the accessory state.
+        if (data.size < 11 + 16 || data[2] != 0x01.toByte()) return
         val encrypted = data.copyOfRange(data.size - 16, data.size)
 
         val plaintext = try {
@@ -301,11 +301,7 @@ class BLEManager(
             return
         }
 
-        if (plaintext == null) {
-            Log.e(TAG, "decrypted data is null for device ${publicMac.toRedactedString()}")
-        }
-
-        val paired = data[2].toInt() == 1
+        lastSeenMap[publicMac] = SystemClock.elapsedRealtime()
         val modelId = ((data[3].toInt() and 0xFF) shl 8) or (data[4].toInt() and 0xFF)
 
         val status = data[5].toInt() and 0xFF
@@ -332,7 +328,7 @@ class BLEManager(
                 BatteryComponent.RIGHT to rightByteIndex
             )) {
                 val raw = plaintext[index].toInt() and 0xFF
-                if (raw == 0xFF) continue
+                if ((raw and 0x7F) > 100) continue
                 val charging = raw and 0x80 != 0
                 add(
                     Battery(
@@ -354,34 +350,25 @@ class BLEManager(
         if (device != null) {
             val previousState = device.state.value
 
-            val updates = batteries.associateBy { it.component }
-            val merged = (previousState.battery.filterNot { it.component in updates } + updates.values).toSet()
-
-            val budInCase = batteries.find { it.component == BatteryComponent.LEFT }?.status != BatteryStatus.CHARGING ||
-                    batteries.find { it.component == BatteryComponent.LEFT }?.status != BatteryStatus.OPTIMIZED_CHARGING ||
-                    batteries.find { it.component == BatteryComponent.RIGHT }?.status != BatteryStatus.CHARGING ||
-                    batteries.find { it.component == BatteryComponent.RIGHT }?.status != BatteryStatus.OPTIMIZED_CHARGING
-
             device.updateState { state ->
-                state.copy(
-                    battery = merged
-                )
+                state.copy(battery = state.battery.mergeAdvert(batteries))
             }
 
-            if (!previousState.battery.hasSameState(merged)) {
+            if (!previousState.battery.hasSameState(device.state.value.battery)) {
                 Log.d(
                     TAG,
                     "battery changed for ${device.macAddress.toRedactedString()}: ${device.state.value.battery.format()}"
                 )
             }
 
-            if ((previousState.primaryComponent != if (primaryLeft) DeviceComponent.LEFT else DeviceComponent.RIGHT) && !budInCase) {
-                device.updateState { state ->
-                    state.copy(
-                        primaryComponent = if (primaryLeft) DeviceComponent.LEFT else DeviceComponent.RIGHT
-                    )
-                }
-                Log.d(TAG, "primary component changed for ${device.macAddress.toRedactedString()}: ${if (primaryLeft) DeviceComponent.LEFT else DeviceComponent.RIGHT}")
+            // Once connected, the AACP role packet is authoritative.
+            val bothOut = batteries.count {
+                (it.component == BatteryComponent.LEFT || it.component == BatteryComponent.RIGHT) &&
+                    it.status == BatteryStatus.NOT_CHARGING
+            } == 2
+            val primary = if (primaryLeft) DeviceComponent.LEFT else DeviceComponent.RIGHT
+            if (bothOut && device.connectionState.value != ConnectionState.CONNECTED && previousState.primaryComponent != primary) {
+                device.updateState { it.copy(primaryComponent = primary) }
             }
 
             if (previousState.state != state) {
@@ -461,7 +448,7 @@ class BLEManager(
             if (kind == 0x07 && length >= 17 && data[payloadStart] == 0x06.toByte()) {
                 val encrypted = data.copyOfRange(payloadStart + 1, payloadStart + 17)
 
-                for ((publicMac, key) in encKeyMap.toMap()) {
+                for ((publicMac, key) in encKeyMap) {
                     val plaintext = try {
                         @SuppressLint("GetInstance")
                         val cipher = Cipher.getInstance("AES/ECB/NoPadding")
@@ -508,16 +495,11 @@ class BLEManager(
                         val device = (getDevices()[publicMac] as? AppleDevice) ?: continue
                         val previousState = device.state.value
 
-                        val updates = batteries.associateBy { it.component }
-                        val merged = (previousState.battery.filterNot { it.component in updates } + updates.values).toSet()
-
                         device.updateState { state ->
-                            state.copy(
-                                battery = merged
-                            )
+                            state.copy(battery = state.battery.mergeAdvert(batteries))
                         }
 
-                        if (!previousState.battery.hasSameState(merged)) {
+                        if (!previousState.battery.hasSameState(device.state.value.battery)) {
                             Log.d(
                                 TAG,
                                 "battery changed for ${device.macAddress.toRedactedString()} from case: ${device.state.value.battery.format()}"
@@ -531,6 +513,11 @@ class BLEManager(
             offset = payloadEnd
         }
         return false
+    }
+
+    private fun Set<Battery>.mergeAdvert(updates: Set<Battery>): Set<Battery> {
+        if (updates.isEmpty()) return this
+        return filterNot { old -> updates.any { it.component == old.component } }.toSet() + updates
     }
 
     private fun isValidCasePlaintext(pt: ByteArray): Boolean {
