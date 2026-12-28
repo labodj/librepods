@@ -97,6 +97,10 @@ import me.kavishdevar.librepods.presentation.overlays.IslandWindow
 import me.kavishdevar.librepods.presentation.overlays.ProximityCardWindow
 import me.kavishdevar.librepods.presentation.widgets.BatteryWidget
 import me.kavishdevar.librepods.presentation.widgets.NoiseControlWidget
+import me.kavishdevar.librepods.privileged.MediaRoute
+import me.kavishdevar.librepods.privileged.ListeningSlice
+import me.kavishdevar.librepods.privileged.PrivilegedClient
+import me.kavishdevar.librepods.privileged.syncBluetoothMetadata
 import me.kavishdevar.librepods.utils.MediaController
 import me.kavishdevar.librepods.utils.calculateLevel
 import java.time.ZoneOffset
@@ -116,9 +120,10 @@ class LibrePodsService: Service() {
     }
 
     private fun updateListeningModes() {
-        _listeningModes.update {
-            devices.value.values.filterIsInstance<AppleDevice>().mapNotNull { it.listeningModes() }
-        }
+        val modes = devices.value.values.filterIsInstance<AppleDevice>().mapNotNull { it.listeningModes() }
+        if (_listeningModes.value == modes) return
+        _listeningModes.value = modes
+        ListeningSlice.refresh(this)
     }
 
     inner class LocalBinder : Binder() {
@@ -134,6 +139,7 @@ class LibrePodsService: Service() {
     private val connecting = mutableMapOf<MacAddress, Job>()
     private val disconnecting = mutableMapOf<MacAddress, Job>()
     private val serviceCoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val mediaRoute by lazy { MediaRoute(this) }
 
 
     private val appleRepository by lazy {
@@ -294,6 +300,7 @@ class LibrePodsService: Service() {
 
     override fun onCreate() {
         super.onCreate()
+        PrivilegedClient.start(this)
         serviceCoroutineScope.launch {
             BatteryWidget.refresh.collect { updateWidgets() }
         }
@@ -367,6 +374,7 @@ class LibrePodsService: Service() {
         unregisterBluetoothReceivers()
         bleManager.stop()
         serviceCoroutineScope.cancel("Service stopped")
+        PrivilegedClient.stop()
         _listeningModes.value = emptyList()
         super.onDestroy()
     }
@@ -408,6 +416,7 @@ class LibrePodsService: Service() {
         Log.i(TAG, "Device disconnected: $mac")
         val device = devices.value[mac]?: return
         headsetConnecting.remove(mac)
+        mediaRoute.forget(mac)
         pendingEarRelease.remove(mac)?.cancel()
         pendingResume.remove(mac)?.cancel()
         MediaController.forgetPause(mac)
@@ -462,6 +471,9 @@ class LibrePodsService: Service() {
         val mac = MacAddress(peer.address)
         val device = devices.value[mac] as? AppleDevice ?: return
         val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
+        if (PrivilegedClient.service.value != null) {
+            Log.d("LabAudio", "profile=${if (intent.action == BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) "A2DP" else "HFP"} state=$state")
+        }
         if (intent.action != BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) {
             if (state == BluetoothProfile.STATE_CONNECTING) headsetConnecting.add(mac)
             else headsetConnecting.remove(mac)
@@ -477,6 +489,7 @@ class LibrePodsService: Service() {
         if (intent.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, -1) == BluetoothProfile.STATE_CONNECTING) return
 
         if (intent.action == BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) {
+            mediaRoute.forget(mac)
             pendingEarRelease.remove(mac)?.cancel()
             pendingResume.remove(mac)?.cancel()
             MediaController.forgetPause(mac)
@@ -642,6 +655,7 @@ class LibrePodsService: Service() {
                 observeAppleState(device)
                 observeAppleSettings(device)
                 observeAppleMetadata(device)
+                serviceCoroutineScope.launch { syncBluetoothMetadata(device) }
                 observeAppleMicrophoneFrames(device)
                 observeLongPress(device)
             }
@@ -664,6 +678,7 @@ class LibrePodsService: Service() {
                 }
                 updateListeningModes()
                 if (previous == ConnectionState.CONNECTED && state != previous) {
+                    mediaRoute.forget(device.macAddress)
                     releasedForEarDetection.remove(device.macAddress)
                     pendingEarRelease.remove(device.macAddress)?.cancel()
                     pendingResume.remove(device.macAddress)?.cancel()
@@ -877,48 +892,6 @@ class LibrePodsService: Service() {
 
                     if (proximityCardWindow.isVisible) proximityCardWindow.updateBatteries(state.battery)
 
-
-                    // TODO:Shizuku
-                    /* Log.d(TAG, "updating bluetooth metadata")
-                    shizuku.setMetadata(
-                        device.macAddress.value,
-                        BluetoothMetadata.METADATA_UNTETHERED_CASE_BATTERY,
-                        state.battery.find { it.component == BatteryComponent.CASE }?.level.toString()
-                            .toByteArray()
-                    )
-                    shizuku.setMetadata(
-                        device.macAddress.value,
-                        BluetoothMetadata.METADATA_UNTETHERED_CASE_CHARGING,
-                        (if (state.battery.find { it.component == BatteryComponent.CASE }?.status == BatteryStatus.CHARGING
-                            || state.battery.find { it.component == BatteryComponent.CASE }?.status == BatteryStatus.OPTIMIZED_CHARGING
-                        ) "1" else "0").toByteArray()
-                    )
-                    shizuku.setMetadata(
-                        device.macAddress.value,
-                        BluetoothMetadata.METADATA_UNTETHERED_LEFT_BATTERY,
-                        state.battery.find { it.component == BatteryComponent.LEFT }?.level.toString()
-                            .toByteArray()
-                    )
-                    shizuku.setMetadata(
-                        device.macAddress.value,
-                        BluetoothMetadata.METADATA_UNTETHERED_LEFT_CHARGING,
-                        (if (state.battery.find { it.component == BatteryComponent.LEFT }?.status == BatteryStatus.CHARGING
-                            || state.battery.find { it.component == BatteryComponent.LEFT }?.status == BatteryStatus.OPTIMIZED_CHARGING
-                        ) "1" else "0").toByteArray()
-                    )
-                    shizuku.setMetadata(
-                        device.macAddress.value,
-                        BluetoothMetadata.METADATA_UNTETHERED_RIGHT_BATTERY,
-                        state.battery.find { it.component == BatteryComponent.RIGHT }?.level.toString()
-                            .toByteArray()
-                    )
-                    shizuku.setMetadata(
-                        device.macAddress.value,
-                        BluetoothMetadata.METADATA_UNTETHERED_RIGHT_CHARGING,
-                        (if (state.battery.find { it.component == BatteryComponent.RIGHT }?.status == BatteryStatus.CHARGING
-                            || state.battery.find { it.component == BatteryComponent.RIGHT }?.status == BatteryStatus.OPTIMIZED_CHARGING
-                        ) "1" else "0").toByteArray()
-                    ) */
                 }
 
                 if (state.componentState != previousState.componentState) {
@@ -978,12 +951,19 @@ class LibrePodsService: Service() {
                     )
 
                     when (state.conversationAwarenessState) {
-                        1, 3 -> MediaController.duckVolume(
-                            deviceSettings.conversationAwarenessVolume.toInt()
-                        )
+                        // Both reports ask for the same level. Don't restart a fade or undo a manual edit.
+                        1, 2 -> if (state.conversationAwarenessState != 2 || previousState.conversationAwarenessState != 1) {
+                            MediaController.duckVolume(
+                                deviceSettings.conversationAwarenessReducedVolume.toInt(),
+                                deviceSettings.conversationAwarenessFadeMs
+                            )
+                        }
 
-                        2 -> MediaController.duckVolume(
-                            deviceSettings.conversationAwarenessReducedVolume.toInt()
+                        3 -> MediaController.duckVolume(
+                            maxOf(
+                                deviceSettings.conversationAwarenessVolume,
+                                deviceSettings.conversationAwarenessReducedVolume
+                            ).toInt()
                         )
 
                         6, 7, 8, 9 -> MediaController.stopSpeaking()
@@ -1042,8 +1022,6 @@ class LibrePodsService: Service() {
                     Log.d(TAG, "metadata: $metadata")
 
                     appleRepository.saveMetadata(device.macAddress, metadata)
-
-                    setAppleBluetoothMetadata(device)
 
                     val notificationManager = getSystemService(NotificationManager::class.java)
                     val channel =
@@ -1408,7 +1386,8 @@ class LibrePodsService: Service() {
             pendingEarRelease[mac] = serviceCoroutineScope.launch {
                 delay(delayMs)
                 // A short stop with the lid open need not restart Bluetooth volume negotiation.
-                if (allowQuickReturn && device is AppleDevice && MediaController.pausedFor(session) &&
+                if (allowQuickReturn && PrivilegedClient.service.value == null &&
+                    device is AppleDevice && MediaController.pausedFor(session) &&
                     device.state.value.caseLidOpen) {
                     withTimeoutOrNull(8_000L - delayMs) {
                         device.state.first { state ->
@@ -1420,6 +1399,7 @@ class LibrePodsService: Service() {
                     device.connectionState.value != ConnectionState.CONNECTED ||
                     session.second != device.connectionNumber.value) return@launch
                 pendingResume.remove(mac)?.cancel()
+                if (mediaRoute.release(device)) return@launch
                 releasedForEarDetection.add(mac)
                 device.disableAudio()
                 device.disconnectAudio()
@@ -1474,12 +1454,19 @@ class LibrePodsService: Service() {
                     "User put in at least one component, enabling audio for device ${device.macAddress.toRedactedString()}"
                 )
                 val early = pendingResume[mac]
-                val restoringAudio = releasedForEarDetection.remove(mac) || early != null
+                val routed = mediaRoute.restore(device)
+                if (routed == false) {
+                    MediaController.forgetPause(mac)
+                    return
+                }
+                val restoringAudio = releasedForEarDetection.remove(mac) || early != null || routed == true
                 val ready = early ?: CompletableDeferred<Unit>()
-                device.enableAudio()
+                if (routed != true) device.enableAudio()
                 if (early == null) {
                     pendingResume[mac] = ready
-                    if (restoringAudio && device is AppleDevice && device.restoreAudioProfiles()) {
+                    if (routed == true) {
+                        ready.complete(Unit)
+                    } else if (restoringAudio && device is AppleDevice && device.restoreAudioProfiles()) {
                         if (MediaController.isMediaRoutedTo(mac)) ready.complete(Unit)
                     } else {
                         device.connectA2dp { ready.complete(Unit) }
@@ -1494,7 +1481,7 @@ class LibrePodsService: Service() {
                             return@launch
                         }
                         // A2DP can be connected while media is still routed to the speaker.
-                        if (restoringAudio) {
+                        if (restoringAudio || PrivilegedClient.service.value != null) {
                             // Wait only for a call profile that Android is already connecting.
                             withTimeoutOrNull(1_000) {
                                 while (mac in headsetConnecting && pendingResume[mac] === ready) delay(50)
@@ -1621,71 +1608,6 @@ class LibrePodsService: Service() {
                 Log.d(TAG, "U SDK Extension <7")
             }
         }
-    }
-
-    // TODO: Shizuku
-    private fun setAppleBluetoothMetadata(
-        @Suppress("unused") device: AppleDevice
-    ) {
-        /* val macAddress = device.macAddress.value
-        val metadata = device.metadata.value
-        val spec = AirPodsSpecs.getSpec(metadata.model)
-
-        shizuku.setMetadata(
-            macAddress,
-            BluetoothMetadata.METADATA_MAIN_ICON,
-            resToUri(spec.primaryImageRes).toString().toByteArray()
-        )
-        shizuku.setMetadata(
-            macAddress, BluetoothMetadata.METADATA_MODEL_NAME, metadata.modelNumber.toByteArray()
-        )
-        shizuku.setMetadata(
-            macAddress,
-            BluetoothMetadata.METADATA_DEVICE_TYPE,
-            BluetoothMetadata.DEVICE_TYPE_UNTETHERED_HEADSET.toByteArray()
-        )
-        spec.caseImageRes?.let {
-            shizuku.setMetadata(
-                macAddress,
-                BluetoothMetadata.METADATA_UNTETHERED_CASE_ICON,
-                resToUri(it).toString().toByteArray()
-            )
-        }
-//        shizuku.setMetadata(
-//            macAddress,
-//            BluetoothMetadata.METADATA_UNTETHERED_RIGHT_ICON,
-//            resToUri(spec.components.find { it.type == DeviceComponent.RIGHT }.imageRes).toString().toByteArray()
-//        )
-//        shizuku.setMetadata(
-//            macAddress,
-//            BluetoothMetadata.METADATA_UNTETHERED_LEFT_ICON,
-//            resToUri(spec.components.find { it.type == DeviceComponent.LEFT }.imageRes).toString().toByteArray()
-//        )
-        shizuku.setMetadata(
-            macAddress,
-            BluetoothMetadata.METADATA_MANUFACTURER_NAME,
-            metadata.manufacturer.toByteArray()
-        )
-        shizuku.setMetadata(
-            macAddress, BluetoothMetadata.METADATA_COMPANION_APP, "me.kavishdevar.librepods".toByteArray()
-        )
-        shizuku.setMetadata(
-            macAddress,
-            BluetoothMetadata.METADATA_UNTETHERED_CASE_LOW_BATTERY_THRESHOLD,
-            "20".toByteArray()
-        )
-        shizuku.setMetadata(
-            macAddress,
-            BluetoothMetadata.METADATA_UNTETHERED_LEFT_LOW_BATTERY_THRESHOLD,
-            "20".toByteArray()
-        )
-        shizuku.setMetadata(
-            macAddress,
-            BluetoothMetadata.METADATA_UNTETHERED_RIGHT_LOW_BATTERY_THRESHOLD,
-            "20".toByteArray()
-        )
-        Log.d(TAG, "Metadata set for apple device ${device.macAddress.toRedactedString()}")
-     */
     }
 }
 

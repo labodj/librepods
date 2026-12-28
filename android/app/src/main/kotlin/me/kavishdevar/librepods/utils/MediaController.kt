@@ -32,6 +32,8 @@ import android.util.Log
 import android.view.KeyEvent
 import kotlin.io.encoding.ExperimentalEncodingApi
 import me.kavishdevar.librepods.core.bluetooth.MacAddress
+import me.kavishdevar.librepods.privileged.ILibrePodsPrivilegedService
+import me.kavishdevar.librepods.privileged.PrivilegedClient
 
 // TODO: fragile play/pause, don't refactor unless needed. userPlayedMedia and iPaused etc. probably should not be here
 object MediaController {
@@ -39,6 +41,7 @@ object MediaController {
     private lateinit var audioManager: AudioManager
     private var iPausedTheMedia = false
     private var pausedBy: Pair<MacAddress, Int>? = null
+    private var earPlayer: ILibrePodsPrivilegedService? = null
     private var pauseObserved = false
 
     @Synchronized
@@ -48,6 +51,7 @@ object MediaController {
     fun forgetPause(address: MacAddress) {
         if (pausedBy?.first != address) return
         pausedBy = null
+        earPlayer = null
         iPausedTheMedia = false
     }
 
@@ -305,10 +309,20 @@ object MediaController {
     fun sendPause(force: Boolean = false, source: Pair<MacAddress, Int>? = null) {
         Log.d("MediaController", "Sending pause with iPausedTheMedia: $iPausedTheMedia, userPlayedTheMedia: $userPlayedTheMedia, isMusicActive: ${audioManager.isMusicActive}, force: $force")
         if ((audioManager.isMusicActive) && (!userPlayedTheMedia || force)) {
+            val player = if (source != null) PrivilegedClient.service.value else null
+            if (player != null && source != null) {
+                if (!isMediaRoutedTo(source.first)) return
+                val paused = PrivilegedClient.request { it === player && it.pausePlayer(source.first.value) }
+                Log.d("LabAudio", "player pause=$paused")
+                if (paused != true) return
+            }
+            earPlayer = player
             pausedBy = source
             pauseObserved = false
             iPausedTheMedia = true
             userPlayedTheMedia = false
+            lastSelfActionAt = SystemClock.uptimeMillis()
+            if (player != null) return
             audioManager.dispatchMediaKeyEvent(
                 KeyEvent(
                     KeyEvent.ACTION_DOWN,
@@ -321,7 +335,6 @@ object MediaController {
                     KeyEvent.KEYCODE_MEDIA_PAUSE
                 )
             )
-            lastSelfActionAt = SystemClock.uptimeMillis()
         }
     }
 
@@ -335,6 +348,8 @@ object MediaController {
             lastPlayTime = SystemClock.uptimeMillis()
         }
         if (iPausedTheMedia || force) { // very creative, ik. thanks.
+            val player = earPlayer
+            earPlayer = null
             pausedBy = null
             iPausedTheMedia = false
             if (source != null && !force && audioManager.isMusicActive) {
@@ -342,6 +357,15 @@ object MediaController {
             }
             Log.d("MediaController", "Sending play and setting userPlayedTheMedia to false")
             userPlayedTheMedia = false
+            if (player != null && source != null) {
+                // Never send a global key if the player changed or the bridge went away.
+                val resumed = isMediaRoutedTo(source.first) && PrivilegedClient.request {
+                    it === player && it.resumePlayer(source.first.value)
+                } == true
+                Log.d("LabAudio", "player resume=$resumed")
+                if (resumed) lastSelfActionAt = SystemClock.uptimeMillis()
+                return
+            }
             audioManager.dispatchMediaKeyEvent(
                 KeyEvent(
                     KeyEvent.ACTION_DOWN,
@@ -416,14 +440,14 @@ object MediaController {
      * can sit *above* what the user was listening at. Never let ducking raise the volume.
      */
     @Synchronized
-    fun duckVolume(volumePercent: Int) {
+    fun duckVolume(volumePercent: Int, fadeMs: Int = 250) {
         val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         // The first report we see can be level 2 or 3. A new burst can also
         // interrupt the previous restore, in which case we keep its target.
         val original = initialVolume?.takeIf { current == expectedVolume } ?: current
         initialVolume = original
-        smoothVolumeTransition(current, minOf(maxVolume * volumePercent / 100, original))
+        smoothVolumeTransition(current, minOf(maxVolume * volumePercent.coerceIn(0, 100) / 100, original), fadeMs = fadeMs)
     }
 
     @Synchronized
@@ -435,10 +459,22 @@ object MediaController {
     private var expectedVolume = 0
     private var volumeTransitionGeneration = 0
 
-    private fun smoothVolumeTransition(fromVolume: Int, toVolume: Int, restoring: Boolean = false) {
+    private fun smoothVolumeTransition(
+        fromVolume: Int,
+        toVolume: Int,
+        restoring: Boolean = false,
+        fadeMs: Int? = null,
+    ) {
         Log.d("MediaController", "Smooth volume transition from $fromVolume to $toVolume")
-        val step = if (fromVolume < toVolume) 1 else -1
-        val delay = 50L
+        // Start on the first speech report and finish in at most five steps, even on a 150-step stream.
+        val drop = fromVolume - toVolume
+        val steps = if (fadeMs == null || drop <= 0) 0 else minOf(5, drop)
+        val step = when {
+            steps == 0 -> 1
+            fadeMs == 0 -> drop
+            else -> (drop + steps - 1) / steps
+        }
+        val delay = if (steps > 0) checkNotNull(fadeMs).coerceIn(0, 1000).toLong() / steps else 50L
         expectedVolume = fromVolume
         val generation = ++volumeTransitionGeneration
 
@@ -451,7 +487,8 @@ object MediaController {
                     return
                 }
                 if (expectedVolume != toVolume) {
-                    expectedVolume += step
+                    expectedVolume = if (expectedVolume < toVolume) expectedVolume + 1
+                        else maxOf(toVolume, expectedVolume - step)
                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, expectedVolume, 0)
                 }
                 if (expectedVolume != toVolume) {

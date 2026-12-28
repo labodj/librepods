@@ -45,10 +45,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.annotation.StringRes
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -503,6 +505,16 @@ fun AppleSettingsScreen(
                     vendorIdHook = uiState.vendorIdHook,
                     isPremium = uiState.isPremium
                 )
+                if (conversationAwarenessCapability && conversationAwarenessChecked && uiState.isPremium) {
+                    ConversationSlider(
+                        R.string.speech_volume, R.string.speech_volume_value,
+                        settings.conversationAwarenessReducedVolume.toInt(), 100, 5
+                    ) { value -> updateSettings { it.copy(conversationAwarenessReducedVolume = value.toFloat()) } }
+                    ConversationSlider(
+                        R.string.speech_fade, R.string.speech_fade_value,
+                        settings.conversationAwarenessFadeMs, 1000, 50
+                    ) { value -> updateSettings { it.copy(conversationAwarenessFadeMs = value) } }
+                }
             }
 
             item(key = "spacer_connection") { Spacer(modifier = Modifier.height(16.dp)) }
@@ -599,6 +611,11 @@ fun AppleSettingsScreen(
                 )
             }
 
+            if (deviceAddress != null) {
+                item(key = "audio_details") {
+                    BluetoothDetails(deviceAddress, BaseCapability.LISTENING_MODE in baseCapabilities)
+                }
+            }
             item(key = "spacer_about") { Spacer(modifier = Modifier.height(32.dp)) }
             item(key = "about") {
                 AboutCard(
@@ -791,4 +808,39 @@ private fun BluetoothControlButton(address: String) {
     ) {
         Text(stringResource(if (enabled) R.string.bluetooth_control_enabled else R.string.allow_bluetooth_control))
     }
+}
+
+@Composable
+private fun ConversationSlider(
+    @StringRes label: Int,
+    @StringRes description: Int,
+    value: Int,
+    max: Int,
+    step: Int,
+    onSave: (Int) -> Unit
+) {
+    var position by remember(value) { mutableFloatStateOf(value.toFloat()) }
+    var pending by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(pending) {
+        val selected = pending ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(250)
+        if (selected != value) onSave(selected)
+        position = selected.toFloat()
+        pending = null
+    }
+    DisposableEffect(Unit) {
+        onDispose { pending?.let(onSave) }
+    }
+    Spacer(modifier = Modifier.height(8.dp))
+    StyledSlider(
+        label = stringResource(label),
+        value = position,
+        onValueChange = {
+            position = it
+            pending = (it / step).roundToInt() * step
+        },
+        valueRange = 0f..max.toFloat(),
+        description = stringResource(description, pending ?: value),
+        independent = true
+    )
 }

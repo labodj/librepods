@@ -142,6 +142,12 @@
         </activity>
 
         <activity
+            android:name=".privileged.ListeningModeActivity"
+            android:exported="true"
+            android:permission="android.permission.BLUETOOTH_PRIVILEGED"
+            android:theme="@android:style/Theme.NoDisplay" />
+
+        <activity
             android:name=".presentation.activities.NoiseControlWidgetConfigurationActivity"
             android:exported="false" />
 
@@ -183,6 +189,26 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <provider
+            android:name=".privileged.ListeningSlice"
+            android:authorities="${applicationId}.listening"
+            android:exported="true"
+            android:permission="android.permission.BLUETOOTH_PRIVILEGED" />
+
+        <provider
+            android:name=".privileged.BluetoothProvider"
+            android:authorities="${applicationId}.bluetooth"
+            android:exported="true"
+            android:permission="android.permission.BLUETOOTH_PRIVILEGED">
+            <grant-uri-permission android:pathPrefix="/img_airpods_" />
+        </provider>
 
         <provider
             android:name="androidx.core.content.FileProvider"

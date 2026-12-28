@@ -1,4 +1,8 @@
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="speech_volume">Volume while speaking</string>
+    <string name="speech_volume_value">%1$d%% of maximum, capped at your current volume</string>
+    <string name="speech_fade">Fade down</string>
+    <string name="speech_fade_value">%1$d ms · 0 for instant</string>
     <string name="app_name" translatable="false">LibrePods Lab</string>
     <string name="allow_bluetooth_control">Allow Bluetooth control</string>
     <string name="bluetooth_control_enabled">Bluetooth control enabled</string>
@@ -6,6 +10,15 @@
     <string name="app_description">Liberate your AirPods from Apple\'s ecosystem.</string>
     <string name="app_widget_description">See your AirPods battery status right from your home screen!</string>
     <string name="accessibility">Accessibility</string>
+    <string name="bluetooth_metadata">Android Bluetooth integration</string>
+    <string name="bluetooth_service_unavailable">Start Shizuku in ADB mode and try again, or start the service from your computer.</string>
+    <string name="bluetooth_metadata_description">Show batteries, control paired AirPods and resume the same player after an ear detection pause. Requires Shizuku or ADB. Android may keep the last values.</string>
+    <string name="audio_details">Bluetooth audio details</string>
+    <string name="audio_here">Media output is on these AirPods.</string>
+    <string name="audio_elsewhere">Media output is elsewhere.</string>
+    <string name="settings_listening_modes">Listening modes in Android Settings</string>
+    <string name="settings_modes_hint">Experimental. Saves a link on this device. Turn off to clear it. Some phones hide the controls.</string>
+    <string name="settings_modes_unavailable">Unavailable or managed by another app.</string>
     <string name="tone_volume">Tone Volume</string>
     <string name="tone_volume_description">Adjust the tone volume of sound effects played by AirPods.</string>
     <string name="tone_volume_above_recommended_description">Adjust the tone volume of sound effects played by AirPods. Sounds played are now louder than the recommended default volume.</string>
