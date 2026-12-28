@@ -55,6 +55,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import me.kavishdevar.librepods.LibrePodsApplication
@@ -96,6 +97,8 @@ import me.kavishdevar.librepods.presentation.widgets.BatteryWidget
 import me.kavishdevar.librepods.presentation.widgets.NoiseControlWidget
 import me.kavishdevar.librepods.utils.MediaController
 import me.kavishdevar.librepods.utils.calculateLevel
+import me.kavishdevar.librepods.privileged.ListeningSlice
+import me.kavishdevar.librepods.privileged.MediaRoute
 import me.kavishdevar.librepods.privileged.PrivilegedClient
 import me.kavishdevar.librepods.privileged.syncBluetoothMetadata
 import java.time.ZoneOffset
@@ -115,9 +118,10 @@ class LibrePodsService: Service() {
     }
 
     private fun updateListeningModes() {
-        _listeningModes.update {
-            devices.value.values.filterIsInstance<AppleDevice>().mapNotNull { it.listeningModes() }
-        }
+        val modes = devices.value.values.filterIsInstance<AppleDevice>().mapNotNull { it.listeningModes() }
+        if (_listeningModes.value == modes) return
+        _listeningModes.value = modes
+        ListeningSlice.refresh(this)
     }
 
     inner class LocalBinder : Binder() {
@@ -406,6 +410,8 @@ class LibrePodsService: Service() {
     }
 
     private fun onDeviceDisconnected(mac: MacAddress) {
+        pendingEarRelease.remove(mac)?.cancel()
+        mediaRoute.forget(mac)
         Log.i(TAG, "Device disconnected: $mac")
         val device = devices.value[mac]?: return
         pendingResume.remove(mac)?.cancel()
@@ -445,6 +451,8 @@ class LibrePodsService: Service() {
     }
 
     private val audioReleases by lazy { getSharedPreferences("audio_releases", MODE_PRIVATE) }
+    private val mediaRoute by lazy { MediaRoute(this) }
+    private val pendingEarRelease = ConcurrentHashMap<MacAddress, Job>()
     private val releasedForEarDetection = ConcurrentHashMap.newKeySet<MacAddress>()
     private val pendingResume = ConcurrentHashMap<MacAddress, CompletableDeferred<Unit>>()
     private val releaseJobs = ConcurrentHashMap<MacAddress, Job>()
@@ -470,6 +478,8 @@ class LibrePodsService: Service() {
         if (intent.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, -1) == BluetoothProfile.STATE_CONNECTING) return
 
         if (intent.action == BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) {
+            pendingEarRelease.remove(mac)?.cancel()
+            mediaRoute.forget(mac)
             pendingResume.remove(mac)?.cancel()
             MediaController.forgetPause(mac)
         }
@@ -1342,6 +1352,7 @@ class LibrePodsService: Service() {
         val session = mac to device.connectionNumber.value
         // BLE also reports ear changes while another host owns the audio.
         if (device.connectionState.value != ConnectionState.CONNECTED) return
+        pendingEarRelease.remove(mac)?.cancel()
 
         Log.d(TAG, "earPresence: $old -> $new")
 
@@ -1366,11 +1377,20 @@ class LibrePodsService: Service() {
                     TAG,
                     "User put in at least one component, enabling audio for device ${device.macAddress.toRedactedString()}"
                 )
-                releasedForEarDetection.remove(device.macAddress)
-                device.enableAudio()
+                val restored = mediaRoute.restore(device)
+                if (restored == false) {
+                    MediaController.forgetPause(mac)
+                    return
+                }
+                releasedForEarDetection.remove(mac)
                 val ready = CompletableDeferred<Unit>()
                 pendingResume.put(mac, ready)?.cancel()
-                device.connectA2dp { ready.complete(Unit) }
+                if (restored == true) {
+                    ready.complete(Unit)
+                } else {
+                    device.enableAudio()
+                    device.connectA2dp { ready.complete(Unit) }
+                }
                 justEnabledA2dp = true
 
                 serviceCoroutineScope.launch {
@@ -1403,7 +1423,17 @@ class LibrePodsService: Service() {
             new == EarPresence.NONE -> {
                 pendingResume.remove(mac)?.cancel()
                 MediaController.sendPause(force = true, source = session)
-                if (disconnectWhenNotWearing) {
+                if (disconnectWhenNotWearing && device is AppleDevice && PrivilegedClient.service.value != null) {
+                    pendingEarRelease[mac] = serviceCoroutineScope.launch {
+                        // Let the player pause before changing the output to the phone.
+                        delay(750)
+                        if (!pendingEarRelease.remove(mac, coroutineContext.job) ||
+                            recentlyReleased(mac) || session.second != device.connectionNumber.value ||
+                            !device.settings.value.disconnectWhenNotWearing ||
+                            earPresenceOf(device.state.value.componentState) != EarPresence.NONE) return@launch
+                        mediaRoute.release(device)
+                    }
+                } else if (disconnectWhenNotWearing) {
                     Log.d(
                         TAG,
                         "Disconnecting audio for device ${device.macAddress.toRedactedString()} because user took out all components and disconnectWhenNotWearing is true"
