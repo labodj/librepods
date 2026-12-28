@@ -34,6 +34,10 @@
         <string name="right">Destra</string>
         <string name="conversation_awareness">Consapevolezza Conversazionale</string>
         <string name="conversation_awareness_description">Abbassa il volume dei contenuti multimediali e riduce il rumore di fondo quando inizi a parlare con altre persone.</string>
+        <string name="speech_volume">Volume mentre parli</string>
+        <string name="speech_volume_value">%1$d%% del massimo, senza superare il volume attuale</string>
+        <string name="speech_fade">Durata del calo</string>
+        <string name="speech_fade_value">%1$d ms · 0 per il calo immediato</string>
         <string name="personalized_volume">Volume Personalizzato</string>
         <string name="personalized_volume_description">Regola il volume dei contenuti multimediali in risposta al tuo ambiente.</string>
         <string name="noise_cancellation_single_airpod">Cancellazione del Rumore con un Solo AirPod</string>
