@@ -57,6 +57,7 @@ import me.kavishdevar.librepods.core.data.audio.MicrophoneFrame
 import me.kavishdevar.librepods.core.data.heartrate.HeartRateSample
 import me.kavishdevar.librepods.core.devices.AppleDevice
 import me.kavishdevar.librepods.core.devices.BatteryStatus
+import me.kavishdevar.librepods.core.devices.ComponentStatus
 import me.kavishdevar.librepods.core.devices.DeviceComponent
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -320,10 +321,13 @@ class AACPManager(private val device: AppleDevice) {
 
             MessageOpcode.EAR_DETECTION -> {
                 val earDetectionResponsePacket = EarDetectionResponsePacket.parse(packet, device.state.value.primaryComponent == DeviceComponent.LEFT)
+                val inEar = earDetectionResponsePacket.componentStates.any { it.status == ComponentStatus.IN_EAR }
 
                 device.updateState {
                     it.copy(
                         componentState = earDetectionResponsePacket.componentStates,
+                        hrmState = if (!inEar && it.hrmState == BuddyState.ACTIVE) BuddyState.WAITING else it.hrmState,
+                        currentHeartRate = if (inEar) it.currentHeartRate else null,
                         aacpPackets = it.aacpPackets + earDetectionResponsePacket
                     )
                 }
@@ -1190,10 +1194,13 @@ class AACPManager(private val device: AppleDevice) {
                         timestamp = Clock.System.now()
                     )
 
-                    device.updateState {
-                        // A report already in flight can arrive after stopHr().
-                        if (it.hrmState == BuddyState.INACTIVE) it
-                        else it.copy(hrmState = BuddyState.ACTIVE, currentHeartRate = sample)
+                    device.updateState { state ->
+                        if (state.hrmState == BuddyState.INACTIVE) return@updateState state
+                        // Until the first ear report on this connection, placement may be from BLE.
+                        if (state.componentState.none { it.status == ComponentStatus.IN_EAR } &&
+                            state.aacpPackets.any { it is EarDetectionResponsePacket }
+                        ) return@updateState state
+                        state.copy(hrmState = BuddyState.ACTIVE, currentHeartRate = sample)
                     }
                 }
 
