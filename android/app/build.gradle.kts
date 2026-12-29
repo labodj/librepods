@@ -107,7 +107,7 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
             applicationIdSuffix = ".lab"
-            versionNameSuffix = "-lab.38.14"
+            versionNameSuffix = "-lab.38.15"
             isDebuggable = false
             defaultConfig {
                 minSdk = 33
