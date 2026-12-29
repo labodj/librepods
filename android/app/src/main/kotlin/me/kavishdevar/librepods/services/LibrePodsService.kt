@@ -976,15 +976,6 @@ class LibrePodsService: Service() {
 
                 if (state.currentHeartRate?.timestamp != previousState.currentHeartRate?.timestamp) {
                     state.currentHeartRate?.let { heartRateSample ->
-                        Log.i(
-                            TAG,
-                            "current heart rate changed from device ${device.macAddress.toRedactedString()}"
-                        )
-                        Log.d(
-                            TAG,
-                            "current heart rate: ${heartRateSample.bpm} bpm, timestamp: ${heartRateSample.timestamp.toJavaInstant()}. processing."
-                        )
-
                         processHeartRateSample(
                             heartRateSample = heartRateSample,
                             interval = state.heartRateInterval,
