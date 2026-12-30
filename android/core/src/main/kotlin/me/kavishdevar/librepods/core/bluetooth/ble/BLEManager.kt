@@ -13,6 +13,8 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import me.kavishdevar.librepods.core.bluetooth.MacAddress
@@ -61,7 +63,9 @@ class BLEManager(
     private val caseAddressByPublicMac = mutableMapOf<MacAddress, MutableSet<MacAddress>>()
     private val rejectedRandomMac = ConcurrentHashMap.newKeySet<MacAddress>()
 
+    private val lastLidTimestamp = ConcurrentHashMap<MacAddress, Long>()
     private val lastSeenMap = ConcurrentHashMap<MacAddress, Long>()
+    private val lastReport = MutableStateFlow<Long?>(null)
     private var connectionTimeoutJob: Job? = null
     private var flushJob: Job? = null
     private var retryJob: Job? = null
@@ -71,6 +75,7 @@ class BLEManager(
     private fun startTimeoutChecker() {
         connectionTimeoutJob = scope.launch {
             while (isActive) {
+                lastReport.first { it != null }
                 delay(timeoutDuration / 2)
                 val currentTime = SystemClock.elapsedRealtime()
 
@@ -89,6 +94,10 @@ class BLEManager(
                             }
                         }
                     }
+                }
+                val last = lastReport.value
+                if (last != null && currentTime - last > timeoutDuration.inWholeMilliseconds) {
+                    lastReport.compareAndSet(last, null)
                 }
             }
         }
@@ -250,7 +259,7 @@ class BLEManager(
 
         val deviceMac = resolveDeviceMac(macAddress)
         if (deviceMac != null) {
-            handleResolvedAppleBudsAdvertisement(deviceMac, manufacturerData)
+            handleResolvedAppleBudsAdvertisement(deviceMac, manufacturerData, result.timestampNanos)
             return
         }
 
@@ -287,7 +296,8 @@ class BLEManager(
     @Suppress("unused", "UnusedVariable")
     private fun handleResolvedAppleBudsAdvertisement(
         publicMac: MacAddress,
-        data: ByteArray
+        data: ByteArray,
+        timestampNanos: Long
     ) {
         // The last 16 bytes follow the public fields through the accessory state.
         if (data.size < 11 + 16 || data[2] != 0x01.toByte()) return
@@ -303,7 +313,9 @@ class BLEManager(
             return
         }
 
-        lastSeenMap[publicMac] = SystemClock.elapsedRealtime()
+        val receivedAt = SystemClock.elapsedRealtime()
+        lastSeenMap[publicMac] = receivedAt
+        lastReport.value = receivedAt
         val modelId = ((data[3].toInt() and 0xFF) shl 8) or (data[4].toInt() and 0xFF)
 
         val status = data[5].toInt() and 0xFF
@@ -382,7 +394,10 @@ class BLEManager(
                 Log.d(TAG, "state changed for ${device.macAddress.toRedactedString()}: $state")
             }
 
-            if (previousState.caseLidOpen != lidOpen) {
+            // Both buds can report opposite lid states at the same scan timestamp.
+            val freshLid = timestampNanos > (lastLidTimestamp[publicMac] ?: 0L)
+            if (freshLid) lastLidTimestamp[publicMac] = timestampNanos
+            if ((timestampNanos <= 0L || freshLid) && previousState.caseLidOpen != lidOpen) {
                 device.updateState {
                     it.copy(
                         caseLidOpen = lidOpen

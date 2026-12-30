@@ -33,7 +33,7 @@ import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlin.time.Duration.Companion.seconds
 
-private val reportDelays = listOf(50f, 100f, 250f, 500f, 750f, 1000f, 1500f, 2000f, 2500f)
+private val reportDelays = listOf(0f, 50f, 100f, 250f, 500f, 750f, 1000f, 1500f, 2000f, 2500f)
 
 @Composable
 fun BLESettingsScreenRoute(
