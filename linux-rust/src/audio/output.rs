@@ -326,18 +326,14 @@ impl Output {
         })
     }
 
-    // Write s16 PCM into the FIFO, returning the (post-AGC) peak
-    pub fn write(&mut self, pcm: &[i16]) -> Result<f32, ()> {
-        let processed;
-        let pcm: &[i16] = if let Some(agc) = &mut self.agc {
-            let mut buf = pcm.to_vec();
-            agc.process(&mut buf);
-            processed = buf;
-            &processed
-        } else {
-            pcm
-        };
+    pub fn apply_gain(&mut self, pcm: &mut [i16]) {
+        if let Some(agc) = &mut self.agc {
+            agc.process(pcm);
+        }
+    }
 
+    // Write s16 PCM into the FIFO, returning the (post-AGC) peak.
+    pub fn write(&mut self, pcm: &[i16]) -> Result<f32, ()> {
         let peak = pcm
             .iter()
             .map(|&s| (s as f32 / 32768.0).abs())

@@ -199,6 +199,17 @@ struct LinkStats {
     skipped: u32,
 }
 
+// Preserve up to 60 ms of missing audio. A larger jump can be a new stream.
+fn gap_samples(prev: u32, stamp: u32) -> usize {
+    let step = stamp.wrapping_sub(prev);
+    let missing = (step / TYPE58_STAMP_STEP).saturating_sub(1);
+    if missing <= 8 && step.is_multiple_of(TYPE58_STAMP_STEP) {
+        missing as usize * ELD_FRAME_SAMPLES * ELD_CHANNELS as usize
+    } else {
+        0
+    }
+}
+
 impl LinkStats {
     fn note_stamp(&mut self, stamp: u32) {
         if let Some(prev) = self.stamp.replace(stamp) {
@@ -440,6 +451,7 @@ fn start_feed(addr: &str) -> Option<std::process::Child> {
                 }
                 pcm.clear();
                 pcm.extend(buf[..n - n % 2].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
+                output.apply_gain(&mut pcm);
                 if output.write(&pcm).is_err() {
                     break;
                 }
@@ -1571,6 +1583,7 @@ fn spawn_decode_thread(
             let started = Instant::now();
             let mut report_at: Option<Instant> = Some(started);
             let mut got_audio = false;
+            let mut last_stamp = None;
 
             while let Some(sdu) = rx.blocking_recv() {
                 if !got_audio {
@@ -1581,13 +1594,19 @@ fn spawn_decode_thread(
                     );
                 }
                 pcm.clear();
-                aacp_audio::demux_type58(&sdu, |_, au| match decoder.decode(au, &mut pcm) {
-                    Some(_) => frames += 1,
-                    None => {
-                        // insert a silent frame
+                aacp_audio::demux_type58(&sdu, |stamp, au| {
+                    if let Some(prev) = last_stamp.replace(stamp) {
+                        pcm.resize(pcm.len() + gap_samples(prev, stamp), 0);
+                    }
+                    // Feeding the padding to AGC would boost the next real samples.
+                    let start = pcm.len();
+                    if decoder.decode(au, &mut pcm).is_some() {
+                        frames += 1;
+                    } else {
                         errors += 1;
                         pcm.resize(pcm.len() + ELD_FRAME_SAMPLES * ELD_CHANNELS as usize, 0);
                     }
+                    output.apply_gain(&mut pcm[start..]);
                 });
 
                 let peak = if pcm.is_empty() {
@@ -1777,6 +1796,17 @@ mod tests {
         // The phone let go of the AirPods, or a bud was moved.
         assert!(policy.restart_due(at(21), 2));
         assert_eq!(policy.failed, 1);
+    }
+
+    #[test]
+    fn only_pad_short_whole_frame_gaps() {
+        use super::gap_samples;
+        assert_eq!(gap_samples(u32::MAX - 179, 0), 0);
+        assert_eq!(gap_samples(u32::MAX - 179, 720), 4 * 480);
+        assert_eq!(gap_samples(0, 9 * 180), 8 * 480);
+        for stamp in [0, 180, 361, 10 * 180, u32::MAX] {
+            assert_eq!(gap_samples(0, stamp), 0);
+        }
     }
 
     #[test]
