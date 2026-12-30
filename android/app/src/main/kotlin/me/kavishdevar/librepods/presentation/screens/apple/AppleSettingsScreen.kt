@@ -130,9 +130,11 @@ fun AppleSettingsRoute(
     navigateToProxConnectSettings: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val audio = LocalContext.current.getSystemService(android.media.AudioManager::class.java)
 
     AppleSettingsScreen(
         uiState = uiState,
+        requestBuffer = { ms -> audio != null && viewModel.requestPlaybackBuffer(audio, ms) },
 
         setControlCommandInt = { id, value -> viewModel.setControlCommand(id, value) },
         setControlCommandBoolean = { id, value -> viewModel.setControlCommand(id, value) },
@@ -172,6 +174,7 @@ fun AppleSettingsRoute(
 @Composable
 fun AppleSettingsScreen(
     uiState: AppleUiState,
+    requestBuffer: ((Int) -> Boolean)? = null,
 
     setControlCommandInt: (ControlCommandIdentifier, Int) -> Unit,
     setControlCommandBoolean: (ControlCommandIdentifier, Boolean) -> Unit,
@@ -601,6 +604,10 @@ fun AppleSettingsScreen(
                         onCheckedChange = { setControlCommandBoolean(id, it) }
                     )
                 }
+            }
+
+            if (requestBuffer != null && metadata.modelNumber in setOf("A3063", "A3064", "A3065")) {
+                item(key = "playback_buffer") { PlaybackBufferItem(requestBuffer) }
             }
 
             item(key = "spacer_overlay_settings") { Spacer(modifier = Modifier.height(16.dp)) }
