@@ -885,13 +885,7 @@ class LibrePodsService: Service() {
 
                     if (islandWindow.isVisible) {
                         Log.d(TAG, "updating island window")
-                        val leftBattery = state.battery.find { it.component == BatteryComponent.LEFT }
-                        val rightBattery = state.battery.find { it.component == BatteryComponent.RIGHT }
-
-                        val displayBatteryLevel = listOfNotNull(leftBattery?.level, rightBattery?.level)
-                            .filter { it in 0..100 }.minOrNull() ?: 0
-
-                        islandWindow.updateBattery(displayBatteryLevel)
+                        islandWindow.updateBattery(state.islandBattery())
                     }
 
                     if (proximityCardWindow.isVisible) proximityCardWindow.updateBatteries(state.battery)
@@ -1136,13 +1130,9 @@ class LibrePodsService: Service() {
 
                     Log.i(TAG, "Showing island for device ${device.macAddress.toRedactedString()}")
 
-                    val leftBattery = state.battery.find { it.component == BatteryComponent.LEFT }?.level ?: 0
-                    val rightBattery = state.battery.find { it.component == BatteryComponent.RIGHT }?.level ?: 0
-                    val batteryPercentage = leftBattery.coerceAtMost(rightBattery)
-
                     islandWindow.show(
                         name = metadata.name,
-                        batteryLevel = batteryPercentage,
+                        batteryLevel = state.islandBattery(),
                         type = type,
                         reversed = reversed,
                         otherDeviceName = otherDeviceName,
@@ -1473,7 +1463,38 @@ class LibrePodsService: Service() {
             islandWindow.close()
         }
 
-        var justEnabledA2dp = false
+        fun resumeWhenReady(ready: CompletableDeferred<Unit>, waitForHeadset: Boolean) {
+            serviceCoroutineScope.launch {
+                try {
+                    if (withTimeoutOrNull(10_000) { ready.await() } == null) {
+                        if (pendingResume.remove(mac, ready)) MediaController.forgetPause(mac)
+                        return@launch
+                    }
+                    if (!MediaController.pausedFor(session)) return@launch
+                    if (waitForHeadset) {
+                        withTimeoutOrNull(1_000) {
+                            while (mac in headsetConnecting && pendingResume[mac] === ready) delay(50)
+                        }
+                    }
+                    // A connected profile does not mean media has left the speaker yet.
+                    val routed = withTimeoutOrNull(3_000) {
+                        while (pendingResume[mac] === ready && !MediaController.isMediaRoutedTo(mac)) delay(50)
+                    }
+                    if (routed == null) {
+                        if (pendingResume.remove(mac, ready)) MediaController.forgetPause(mac)
+                        return@launch
+                    }
+                    synchronized(MediaController) {
+                        if (pendingResume[mac] !== ready || recentlyReleased(mac) ||
+                            device.connectionState.value != ConnectionState.CONNECTED ||
+                            session.second != device.connectionNumber.value) return@launch
+                        MediaController.sendPlay(source = session)
+                    }
+                } finally {
+                    pendingResume.remove(mac, ready)
+                }
+            }
+        }
 
         when {
             old == EarPresence.NONE -> {
@@ -1500,41 +1521,7 @@ class LibrePodsService: Service() {
                         device.connectA2dp { ready.complete(Unit) }
                     }
                 }
-                justEnabledA2dp = true
-
-                serviceCoroutineScope.launch {
-                    try {
-                        if (withTimeoutOrNull(10_000) { ready.await() } == null) {
-                            if (pendingResume.remove(mac, ready)) MediaController.forgetPause(mac)
-                            return@launch
-                        }
-                        // A2DP can be connected while media is still routed to the speaker.
-                        if (restoringAudio || PrivilegedClient.service.value != null) {
-                            // Wait only for a call profile that Android is already connecting.
-                            withTimeoutOrNull(1_000) {
-                                while (mac in headsetConnecting && pendingResume[mac] === ready) delay(50)
-                            }
-                            val routed = withTimeoutOrNull(3_000) {
-                                while (!MediaController.isMediaRoutedTo(mac)) {
-                                    if (pendingResume[mac] !== ready) return@withTimeoutOrNull
-                                    delay(50)
-                                }
-                            }
-                            if (routed == null) {
-                                if (pendingResume.remove(mac, ready)) MediaController.forgetPause(mac)
-                                return@launch
-                            }
-                        }
-                        synchronized(MediaController) {
-                            if (pendingResume[mac] !== ready || recentlyReleased(mac) ||
-                                device.connectionState.value != ConnectionState.CONNECTED ||
-                                session.second != device.connectionNumber.value) return@launch
-                            MediaController.sendPlay(source = session)
-                        }
-                    } finally {
-                        pendingResume.remove(mac, ready)
-                    }
-                }
+                resumeWhenReady(ready, restoringAudio || PrivilegedClient.service.value != null)
 
                 if (MediaController.getMusicActive()) {
                     MediaController.userPlayedTheMedia = true
@@ -1552,8 +1539,9 @@ class LibrePodsService: Service() {
             new == EarPresence.FULL -> {
                 Log.d("AirPodsParser", "User put in all components.")
                 MediaController.userPlayedTheMedia = false
-                if (!justEnabledA2dp && device.macAddress !in pendingResume.keys) {
-                    MediaController.sendPlay(source = session)
+                if (old == EarPresence.PARTIAL && MediaController.pausedFor(session)) {
+                    val ready = CompletableDeferred(Unit)
+                    if (pendingResume.putIfAbsent(mac, ready) == null) resumeWhenReady(ready, false)
                 }
             }
 
@@ -1640,6 +1628,10 @@ class LibrePodsService: Service() {
 }
 
 // TODO: move out of this file
+private fun AppleState.islandBattery(): Int = battery
+    .filter { it.component != BatteryComponent.CASE && it.level in 0..100 }
+    .minOfOrNull { it.level } ?: 0
+
 private enum class EarPresence { NONE, PARTIAL, FULL }
 
 private fun earPresenceOf(components: Set<DeviceComponentState>): EarPresence {
