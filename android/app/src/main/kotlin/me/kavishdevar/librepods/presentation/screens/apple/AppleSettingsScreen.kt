@@ -18,6 +18,7 @@
 
 package me.kavishdevar.librepods.presentation.screens.apple
 
+import me.kavishdevar.librepods.privileged.PlaybackBuffer
 import android.annotation.SuppressLint
 import android.companion.AssociationInfo
 import android.companion.AssociationRequest
@@ -145,6 +146,7 @@ fun AppleSettingsRoute(
 
 //            onAutomaticConnectionChanged = viewModel::setAutomaticConnectionEnabled,
         disconnect = viewModel::disconnect,
+        sendBuffer = { viewModel.setControlCommand(ControlCommandIdentifier.JITTER_BUFFER, it) },
         deviceAddress = viewModel.deviceAddress,
 
         navigateBack = navigateBack,
@@ -172,6 +174,7 @@ fun AppleSettingsRoute(
 @Composable
 fun AppleSettingsScreen(
     uiState: AppleUiState,
+    sendBuffer: ((Int) -> Boolean)? = null,
 
     setControlCommandInt: (ControlCommandIdentifier, Int) -> Unit,
     setControlCommandBoolean: (ControlCommandIdentifier, Boolean) -> Unit,
@@ -613,7 +616,12 @@ fun AppleSettingsScreen(
 
             if (deviceAddress != null) {
                 item(key = "audio_details") {
-                    BluetoothDetails(deviceAddress, BaseCapability.LISTENING_MODE in baseCapabilities)
+                    BluetoothDetails(
+                        deviceAddress,
+                        BaseCapability.LISTENING_MODE in baseCapabilities,
+                        state.controlStates[ControlCommandIdentifier.JITTER_BUFFER]?.firstOrNull()?.toInt()?.and(0xff),
+                        sendBuffer.takeIf { PlaybackBuffer.supports(metadata.modelNumber) }
+                    )
                 }
             }
             item(key = "spacer_about") { Spacer(modifier = Modifier.height(32.dp)) }

@@ -1,5 +1,6 @@
 package me.kavishdevar.librepods.presentation.screens.apple
 
+import me.kavishdevar.librepods.privileged.PlaybackBuffer
 import android.util.Log
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.Dispatchers
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -29,7 +33,7 @@ import me.kavishdevar.librepods.privileged.PrivilegedClient
 import me.kavishdevar.librepods.utils.MediaController
 
 @Composable
-internal fun BluetoothDetails(address: String, hasModes: Boolean) {
+internal fun BluetoothDetails(address: String, hasModes: Boolean, buffer: Int?, sendBuffer: ((Int) -> Boolean)?) {
     val service by PrivilegedClient.service.collectAsState()
     if (service == null) return
     var open by remember(address) { mutableStateOf(false) }
@@ -41,7 +45,11 @@ internal fun BluetoothDetails(address: String, hasModes: Boolean) {
     var controls by remember(address) { mutableStateOf<Int?>(null) }
     var status by remember(address) { mutableStateOf("…") }
     var routed by remember(address) { mutableStateOf(false) }
-    LaunchedEffect(address, service) {
+    var canRequestAac by remember(address) { mutableStateOf(false) }
+    var selected by remember(address) { mutableStateOf(PlaybackBuffer.selected(context, address)) }
+    var sending by remember(address) { mutableStateOf(false) }
+    var refresh by remember(address) { mutableStateOf(false) }
+    LaunchedEffect(address, service, refresh) {
         if (hasModes) controls = withContext(Dispatchers.IO) {
             PrivilegedClient.request { it.getControls(address) } ?: -1
         }
@@ -53,7 +61,12 @@ internal fun BluetoothDetails(address: String, hasModes: Boolean) {
             status = result.first ?: "—"
             routed = result.second
             Log.d("LabAudio", "$status routed=$routed controls=$controls")
-            if (!status.contains('?')) return@LaunchedEffect
+            if (!status.contains('?')) {
+                canRequestAac = routed && withContext(Dispatchers.IO) {
+                    PrivilegedClient.request { it.requestAac(address, false) } == true
+                }
+                return@LaunchedEffect
+            }
             delay(700)
         }
     }
@@ -61,8 +74,44 @@ internal fun BluetoothDetails(address: String, hasModes: Boolean) {
         onDismissRequest = { open = false },
         title = { Text(stringResource(R.string.audio_details)) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(status)
+                if (buffer != null) Text("AACP 0x0B · $buffer")
+                if (sendBuffer != null) {
+                    Text(stringResource(R.string.buffer_hint))
+                    for (ms in listOf(150, 60, 30)) {
+                        val label = when (ms) {
+                            150 -> R.string.buffer_normal
+                            60 -> R.string.buffer_balanced
+                            else -> R.string.buffer_gaming
+                        }
+                        TextButton(enabled = !sending && routed, onClick = {
+                            sending = true
+                            scope.launch {
+                                try {
+                                    val sent = withContext(Dispatchers.IO) {
+                                        PlaybackBuffer.request(context, address, ms, send = sendBuffer)
+                                    }
+                                    if (sent) selected = ms
+                                    else Toast.makeText(context, R.string.buffer_failed, Toast.LENGTH_LONG).show()
+                                } finally {
+                                    sending = false
+                                }
+                            }
+                        }) { Text((if (ms == selected) "✓ " else "") + stringResource(label)) }
+                    }
+                }
+                if (canRequestAac) TextButton(onClick = {
+                    canRequestAac = false
+                    scope.launch {
+                        val sent = withContext(Dispatchers.IO) {
+                            PrivilegedClient.request { it.requestAac(address, true) } == true
+                        }
+                        if (sent) delay(1500)
+                        else Toast.makeText(context, R.string.aac_unavailable, Toast.LENGTH_SHORT).show()
+                        refresh = !refresh
+                    }
+                }) { Text(stringResource(R.string.request_aac)) }
                 Text(stringResource(if (routed) R.string.audio_here else R.string.audio_elsewhere))
                 if (hasModes) StyledToggle(
                     label = stringResource(R.string.settings_listening_modes),

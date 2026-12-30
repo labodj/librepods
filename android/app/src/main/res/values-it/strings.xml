@@ -10,6 +10,8 @@
         <string name="bluetooth_metadata">Integrazione Bluetooth di Android</string>
     <string name="bluetooth_metadata_description">Mostra le batterie, controlla le AirPods abbinate e riprende lo stesso lettore dopo la pausa automatica. Richiede Shizuku o ADB. Android può conservare gli ultimi dati.</string>
     <string name="audio_details">Dettagli audio Bluetooth</string>
+    <string name="request_aac">Prova AAC</string>
+    <string name="aac_unavailable">Richiesta AAC non disponibile</string>
     <string name="audio_here">Audio multimediale su queste AirPods.</string>
     <string name="audio_elsewhere">Audio multimediale su un’altra uscita.</string>
     <string name="settings_listening_modes">Modalità di ascolto nelle Impostazioni Android</string>
@@ -447,4 +449,9 @@
         <string name="test_head_gestures">Prova i gesti della testa</string>
         <string name="save">Salva</string>
         <string name="rename_repair_note">Per vedere il nuovo nome su Android potrebbe essere necessario dissociare gli AirPods nelle impostazioni Bluetooth e abbinarli di nuovo.</string>
+    <string name="buffer_hint">Latenza · preferenza per queste AirPods. Metti in pausa prima di scegliere.</string>
+    <string name="buffer_normal">Normale · 150 ms</string>
+    <string name="buffer_balanced">Bilanciata · 60 ms</string>
+    <string name="buffer_gaming">Gaming · 30 ms</string>
+    <string name="buffer_failed">Richiesta non inviata. Verifica che AAC sia attivo e che musica e chiamate siano ferme.</string>
 </resources>

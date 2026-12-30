@@ -1,5 +1,6 @@
 package me.kavishdevar.librepods.services
 
+import me.kavishdevar.librepods.privileged.PlaybackBuffer
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
@@ -61,6 +62,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import me.kavishdevar.librepods.LibrePodsApplication
 import me.kavishdevar.librepods.R
@@ -670,6 +672,15 @@ class LibrePodsService: Service() {
         return device
     }
 
+    private suspend fun restorePlaybackBuffer(device: AppleDevice) {
+        if (!PlaybackBuffer.supports(device.metadata.value.modelNumber)) return
+        withContext(Dispatchers.IO) {
+            PlaybackBuffer.request(this@LibrePodsService, device.macAddress.value, null, device.connectionNumber.value) {
+                device.setControlCommand(ControlCommandIdentifier.JITTER_BUFFER, it)
+            }
+        }
+    }
+
     fun observeConnectionState(device: Device<*, *, *>) {
         serviceCoroutineScope.launch {
             var previousConnectionState = ConnectionState.DISCONNECTED
@@ -682,6 +693,7 @@ class LibrePodsService: Service() {
                 }
                 updateListeningModes()
                 if (previous == ConnectionState.CONNECTED && state != previous) {
+                    PlaybackBuffer.disconnected(device.macAddress.value)
                     mediaRoute.forget(device.macAddress)
                     releasedForEarDetection.remove(device.macAddress)
                     pendingEarRelease.remove(device.macAddress)?.cancel()
@@ -722,6 +734,13 @@ class LibrePodsService: Service() {
                             }
                         }
                     }
+                }
+                if (state == ConnectionState.CONNECTED && device is AppleDevice &&
+                    PlaybackBuffer.selected(this@LibrePodsService, device.macAddress.value) != 150) {
+                    withContext(Dispatchers.IO) { PrivilegedClient.request { it.audioStatus(device.macAddress.value) } }
+                    // Let A2DP settle. collectLatest cancels this on disconnect.
+                    delay(1200)
+                    restorePlaybackBuffer(device)
                 }
             }
         }
@@ -1469,6 +1488,10 @@ class LibrePodsService: Service() {
                     if (withTimeoutOrNull(10_000) { ready.await() } == null) {
                         if (pendingResume.remove(mac, ready)) MediaController.forgetPause(mac)
                         return@launch
+                    }
+                    if (device is AppleDevice && PlaybackBuffer.selected(this@LibrePodsService, mac.value) != 150 &&
+                        pendingResume[mac] === ready && session.second == device.connectionNumber.value) {
+                        restorePlaybackBuffer(device)
                     }
                     if (!MediaController.pausedFor(session)) return@launch
                     if (waitForHeadset) {

@@ -14,6 +14,8 @@
     <string name="bluetooth_service_unavailable">Start Shizuku in ADB mode and try again, or start the service from your computer.</string>
     <string name="bluetooth_metadata_description">Show batteries, control paired AirPods and resume the same player after an ear detection pause. Requires Shizuku or ADB. Android may keep the last values.</string>
     <string name="audio_details">Bluetooth audio details</string>
+    <string name="request_aac">Try AAC</string>
+    <string name="aac_unavailable">AAC request unavailable</string>
     <string name="audio_here">Media output is on these AirPods.</string>
     <string name="audio_elsewhere">Media output is elsewhere.</string>
     <string name="settings_listening_modes">Listening modes in Android Settings</string>
@@ -491,4 +493,9 @@
     <string name="test_head_gestures">Test Head Gestures</string>
     <string name="save">Save</string>
     <string name="rename_repair_note">On Android, you may need to forget and re-pair your AirPods in Bluetooth settings for the system to show the new name.</string>
+    <string name="buffer_hint">Latency · preference for these AirPods. Pause before selecting.</string>
+    <string name="buffer_normal">Normal · 150 ms</string>
+    <string name="buffer_balanced">Balanced · 60 ms</string>
+    <string name="buffer_gaming">Gaming · 30 ms</string>
+    <string name="buffer_failed">Request not sent. Check that AAC is active, playback is paused and no call is in progress.</string>
 </resources>

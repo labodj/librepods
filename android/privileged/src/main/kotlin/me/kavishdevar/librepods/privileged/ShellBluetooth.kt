@@ -12,6 +12,7 @@ import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothStatusCodes
 import android.content.AttributionSource
 import android.content.Context
+import android.media.AudioManager
 import android.media.MediaFrameworkPlatformInitializer
 import android.media.MediaServiceManager
 import android.os.Binder
@@ -122,7 +123,8 @@ class ShellBluetooth {
         val a2dp = profiles[BluetoothProfile.A2DP] as? BluetoothA2dp
         val state = "A2DP ${status(BluetoothProfile.A2DP)}   HFP ${status(BluetoothProfile.HEADSET)}"
         if (a2dp?.getConnectionState(device) != BluetoothProfile.STATE_CONNECTED) return state
-        val codec = a2dp.getCodecStatus(device)?.codecConfig ?: return state
+        val codecs = a2dp.getCodecStatus(device) ?: return state
+        val codec = codecs.codecConfig ?: return state
         val hz = when (codec.sampleRate) {
             BluetoothCodecConfig.SAMPLE_RATE_44100 -> 44100
             BluetoothCodecConfig.SAMPLE_RATE_48000 -> 48000
@@ -130,7 +132,36 @@ class ShellBluetooth {
             BluetoothCodecConfig.SAMPLE_RATE_96000 -> 96000
             else -> null
         }
-        return "$state · ${BluetoothCodecConfig.getCodecName(codec.codecType)}" + (hz?.let { " · $it Hz" } ?: "")
+        fun name(config: BluetoothCodecConfig) = BluetoothCodecConfig.getCodecName(config.codecType)
+        val available = codecs.codecsSelectableCapabilities.map(::name).distinct()
+        val active = "$state · ${name(codec)}" + (hz?.let { " · $it Hz" } ?: "")
+        return if (available.isEmpty()) active else "$active\nA2DP · ${available.joinToString()}"
+    }
+
+    fun idleAac(address: String): Boolean {
+        val audio = context.getSystemService(AudioManager::class.java) ?: return false
+        if (audio.mode != AudioManager.MODE_NORMAL || audio.isMusicActive || !isMediaActive(address)) return false
+        val device = adapter.getRemoteDevice(address)
+        val a2dp = profiles[BluetoothProfile.A2DP] as? BluetoothA2dp ?: return false
+        return device.bondState == BluetoothDevice.BOND_BONDED && !a2dp.isA2dpPlaying(device) &&
+            a2dp.getCodecStatus(device)?.codecConfig?.codecType == BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC
+    }
+
+    // One explicit request. Leave the sample rate and channel mode to the stack.
+    fun requestAac(address: String, apply: Boolean): Boolean {
+        val device = adapter.getRemoteDevice(address)
+        if (device.bondState != BluetoothDevice.BOND_BONDED || !isMediaActive(address)) return false
+        if (context.getSystemService(AudioManager::class.java)?.mode != AudioManager.MODE_NORMAL) return false
+        val a2dp = profiles[BluetoothProfile.A2DP] as? BluetoothA2dp ?: return false
+        val status = a2dp.getCodecStatus(device) ?: return false
+        if (status.codecConfig?.codecType != BluetoothCodecConfig.SOURCE_CODEC_TYPE_SBC) return false
+        val aac = BluetoothCodecConfig(BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC)
+        if (!status.isCodecConfigSelectable(aac)) return false
+        if (apply) {
+            aac.codecPriority = BluetoothCodecConfig.CODEC_PRIORITY_HIGHEST
+            a2dp.setCodecConfigPreference(device, aac)
+        }
+        return true
     }
 
     fun setMediaActive(address: String, active: Boolean): Boolean {

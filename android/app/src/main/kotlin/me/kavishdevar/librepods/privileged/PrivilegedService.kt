@@ -69,6 +69,16 @@ class PrivilegedService private constructor(
         return bluetooth.audioStatus(address)
     }
 
+    override fun idleAac(address: String): Boolean {
+        checkCaller()
+        return bluetooth.idleAac(address)
+    }
+
+    override fun requestAac(address: String, apply: Boolean): Boolean {
+        checkCaller()
+        return bluetooth.requestAac(address, apply)
+    }
+
     private fun controls(address: String, enabled: Boolean? = null): Int {
         checkCaller()
         val uri = ListeningSlice.uri(address)

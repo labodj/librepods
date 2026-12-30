@@ -624,6 +624,8 @@ class AACPManager(private val device: AppleDevice) {
         val controlCommand = ControlCommand(ControlCommandIdentifier.fromByte(identifier) ?: return false, value)
 
         val packet = ControlCommandPacket.create(controlCommand)
+        // A requested delay is not a measurement from the receiver.
+        if (controlCommand.identifier == ControlCommandIdentifier.JITTER_BUFFER) return sendPacket(packet)
 
         device.updateState {
             it.copy(
