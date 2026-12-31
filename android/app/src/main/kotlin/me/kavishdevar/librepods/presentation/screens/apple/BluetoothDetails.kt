@@ -1,6 +1,12 @@
 package me.kavishdevar.librepods.presentation.screens.apple
 
 import me.kavishdevar.librepods.privileged.PlaybackBuffer
+import android.bluetooth.BluetoothHeadset
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.compose.runtime.DisposableEffect
 import android.util.Log
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
@@ -11,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,7 +55,16 @@ internal fun BluetoothDetails(address: String, hasModes: Boolean, buffer: Int?, 
     var canRequestAac by remember(address) { mutableStateOf(false) }
     var selected by remember(address) { mutableStateOf(PlaybackBuffer.selected(context, address)) }
     var sending by remember(address) { mutableStateOf(false) }
-    var refresh by remember(address) { mutableStateOf(false) }
+    var refresh by remember(address) { mutableIntStateOf(0) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                refresh++
+            }
+        }
+        context.registerReceiver(receiver, IntentFilter(BluetoothHeadset.ACTION_AUDIO_STATE_CHANGED), Context.RECEIVER_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
     LaunchedEffect(address, service, refresh) {
         if (hasModes) controls = withContext(Dispatchers.IO) {
             PrivilegedClient.request { it.getControls(address) } ?: -1
@@ -109,7 +125,7 @@ internal fun BluetoothDetails(address: String, hasModes: Boolean, buffer: Int?, 
                         }
                         if (sent) delay(1500)
                         else Toast.makeText(context, R.string.aac_unavailable, Toast.LENGTH_SHORT).show()
-                        refresh = !refresh
+                        refresh++
                     }
                 }) { Text(stringResource(R.string.request_aac)) }
                 Text(stringResource(if (routed) R.string.audio_here else R.string.audio_elsewhere))

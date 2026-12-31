@@ -12,6 +12,8 @@ interface ILibrePodsPrivilegedService {
     boolean setControls(String address, boolean enabled) = 7;
     boolean requestAac(String address, boolean apply) = 8;
     boolean idleAac(String address) = 9;
+    String recoverHeadset(String address, boolean directLoss) = 10;
+    void watchCall(boolean active) = 11;
     // Shizuku's UserService destroy transaction.
     void destroy() = 16777114;
 }

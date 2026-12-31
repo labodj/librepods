@@ -23,8 +23,12 @@ object PrivilegedClient : ServiceConnection {
     private val current = MutableStateFlow<ILibrePodsPrivilegedService?>(null)
     val service = current.asStateFlow()
 
+    @Volatile var manualAction = 0L
+        private set
+
     // Called only for explicit taps. Never take over an automatic reconnect.
     suspend fun manualConnection(device: Device<*, *, *>, connect: Boolean) {
+        manualAction = android.os.SystemClock.elapsedRealtime()
         fun send(): Boolean {
             val accepted = request { it.requestConnection(device.macAddress.value, connect) } == true
             Log.d("LabAudio", "manual connect=$connect accepted=$accepted")
