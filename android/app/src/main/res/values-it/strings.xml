@@ -449,7 +449,7 @@
         <string name="test_head_gestures">Prova i gesti della testa</string>
         <string name="save">Salva</string>
         <string name="rename_repair_note">Per vedere il nuovo nome su Android potrebbe essere necessario dissociare gli AirPods nelle impostazioni Bluetooth e abbinarli di nuovo.</string>
-    <string name="buffer_hint">Latenza · preferenza per queste AirPods. Metti in pausa prima di scegliere.</string>
+    <string name="buffer_hint">Metti in pausa prima di cambiare la latenza. Se senti scatti a 30 o 60 ms, prova 150 ms.</string>
     <string name="buffer_normal">Normale · 150 ms</string>
     <string name="buffer_balanced">Bilanciata · 60 ms</string>
     <string name="buffer_gaming">Gaming · 30 ms</string>

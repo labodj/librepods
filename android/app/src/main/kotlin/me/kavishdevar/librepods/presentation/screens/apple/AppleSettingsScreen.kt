@@ -19,6 +19,7 @@
 package me.kavishdevar.librepods.presentation.screens.apple
 
 import me.kavishdevar.librepods.privileged.PlaybackBuffer
+import me.kavishdevar.librepods.privileged.PrivilegedClient
 import android.annotation.SuppressLint
 import android.companion.AssociationInfo
 import android.companion.AssociationRequest
@@ -221,6 +222,9 @@ fun AppleSettingsScreen(
     val design = LocalDesign.current
     val debugMode = LocalDebugMode.current
 
+    // Keep the dialog window independent of lazy item disposal and live device updates.
+    val audioService by PrivilegedClient.service.collectAsState()
+    var showAudio by remember(deviceAddress, audioService) { mutableStateOf(false) }
     StyledScaffold(
         title = uiState.metadata.name,
         navigateBack = navigateBack
@@ -614,14 +618,9 @@ fun AppleSettingsScreen(
                 )
             }
 
-            if (deviceAddress != null) {
+            if (deviceAddress != null && audioService != null) {
                 item(key = "audio_details") {
-                    BluetoothDetails(
-                        deviceAddress,
-                        BaseCapability.LISTENING_MODE in baseCapabilities,
-                        state.controlStates[ControlCommandIdentifier.JITTER_BUFFER]?.firstOrNull()?.toInt()?.and(0xff),
-                        sendBuffer.takeIf { PlaybackBuffer.supports(metadata.modelNumber) }
-                    )
+                    StyledListItem(contentText = stringResource(R.string.audio_details), onClick = { showAudio = true })
                 }
             }
             item(key = "spacer_about") { Spacer(modifier = Modifier.height(32.dp)) }
@@ -679,6 +678,16 @@ fun AppleSettingsScreen(
 
             item(key = "bottom_padding") { Spacer(modifier = Modifier.height(bottomPadding)) }
         }
+    }
+
+    if (showAudio && deviceAddress != null && audioService != null) {
+        BluetoothDetails(
+            deviceAddress,
+            BaseCapability.LISTENING_MODE in baseCapabilities,
+            state.controlStates[ControlCommandIdentifier.JITTER_BUFFER]?.firstOrNull()?.toInt()?.and(0xff),
+            sendBuffer.takeIf { PlaybackBuffer.supports(metadata.modelNumber) },
+            onDismiss = { showAudio = false }
+        )
     }
 }
 

@@ -9,20 +9,25 @@ import android.content.IntentFilter
 import androidx.compose.runtime.DisposableEffect
 import android.util.Log
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.foundation.rememberScrollState
@@ -33,20 +38,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.kavishdevar.librepods.R
 import me.kavishdevar.librepods.core.bluetooth.MacAddress
-import me.kavishdevar.librepods.presentation.components.primitives.StyledListItem
 import me.kavishdevar.librepods.presentation.components.primitives.StyledToggle
 import me.kavishdevar.librepods.privileged.ListeningSlice
 import me.kavishdevar.librepods.privileged.PrivilegedClient
 import me.kavishdevar.librepods.utils.MediaController
 
 @Composable
-internal fun BluetoothDetails(address: String, hasModes: Boolean, buffer: Int?, sendBuffer: ((Int) -> Boolean)?) {
-    val service by PrivilegedClient.service.collectAsState()
-    if (service == null) return
-    var open by remember(address) { mutableStateOf(false) }
-    StyledListItem(contentText = stringResource(R.string.audio_details), onClick = { open = true })
-    if (!open) return
-
+internal fun BluetoothDetails(
+    address: String,
+    hasModes: Boolean,
+    buffer: Int?,
+    sendBuffer: ((Int) -> Boolean)?,
+    onDismiss: () -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var controls by remember(address) { mutableStateOf<Int?>(null) }
@@ -65,7 +69,7 @@ internal fun BluetoothDetails(address: String, hasModes: Boolean, buffer: Int?, 
         context.registerReceiver(receiver, IntentFilter(BluetoothHeadset.ACTION_AUDIO_STATE_CHANGED), Context.RECEIVER_EXPORTED)
         onDispose { context.unregisterReceiver(receiver) }
     }
-    LaunchedEffect(address, service, refresh) {
+    LaunchedEffect(address, refresh) {
         if (hasModes) controls = withContext(Dispatchers.IO) {
             PrivilegedClient.request { it.getControls(address) } ?: -1
         }
@@ -86,9 +90,19 @@ internal fun BluetoothDetails(address: String, hasModes: Boolean, buffer: Int?, 
             delay(700)
         }
     }
+    // Keep a single scrim on the settings screen while the dialog window updates.
+    Spacer(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f)))
     AlertDialog(
-        onDismissRequest = { open = false },
-        title = { Text(stringResource(R.string.audio_details)) },
+        onDismissRequest = onDismiss,
+        title = {
+            val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+            DisposableEffect(window) {
+                val dim = window?.attributes?.dimAmount
+                window?.setDimAmount(0f)
+                onDispose { if (dim != null) window.setDimAmount(dim) }
+            }
+            Text(stringResource(R.string.audio_details))
+        },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(status)
@@ -151,6 +165,6 @@ internal fun BluetoothDetails(address: String, hasModes: Boolean, buffer: Int?, 
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { open = false }) { Text(stringResource(android.R.string.ok)) } }
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.ok)) } }
     )
 }

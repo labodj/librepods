@@ -493,7 +493,7 @@
     <string name="test_head_gestures">Test Head Gestures</string>
     <string name="save">Save</string>
     <string name="rename_repair_note">On Android, you may need to forget and re-pair your AirPods in Bluetooth settings for the system to show the new name.</string>
-    <string name="buffer_hint">Latency · preference for these AirPods. Pause before selecting.</string>
+    <string name="buffer_hint">Pause before changing latency. If audio stutters at 30 or 60 ms, try 150 ms.</string>
     <string name="buffer_normal">Normal · 150 ms</string>
     <string name="buffer_balanced">Balanced · 60 ms</string>
     <string name="buffer_gaming">Gaming · 30 ms</string>
