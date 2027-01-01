@@ -44,10 +44,9 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
 <!--    <uses-permission android:name="android.permission.INTERNET" />-->
-<!--    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"-->
-<!--        android:maxSdkVersion="30" />-->
-<!--    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"-->
-<!--        android:maxSdkVersion="30" />-->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="com.android.vending.BILLING" />
 
     <uses-permission android:name="android.permission.health.WRITE_HEART_RATE"/>
@@ -152,6 +151,10 @@
             android:exported="false" />
 
         <service
+            android:name=".services.LastSeenService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+        <service
             android:name=".services.LibrePodsService"
             android:enabled="true"
             android:exported="true"
@@ -242,6 +245,7 @@
 
     </application>
     <queries>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <package android:name="com.google.android.apps.bard" />
         <package android:name="com.google.android.apps.healthdata" />
     </queries>

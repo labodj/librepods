@@ -43,6 +43,19 @@ class ShellBluetooth {
         adapter = checkNotNull(context.getSystemService(BluetoothManager::class.java)?.adapter)
     }
 
+    // A shell user service has no application shared memory for framework caches.
+    fun foregroundCamera(): Boolean {
+        if (inCall() || android.view.WindowManagerGlobal.getWindowManagerService()?.isKeyguardLocked != false) return false
+        val tasks = android.app.ActivityTaskManager.getInstance()
+        fun top() = tasks.getTasks(1).firstOrNull()?.topActivity
+        val current = top() ?: return false
+        val camera = android.content.Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+            .setPackage(current.packageName)
+        val matches = ActivityThread.getPackageManager()
+            .queryIntentActivities(camera, null, 0L, UserHandle.myUserId())
+        return matches.list.isNotEmpty() && top() == current
+    }
+
     // Use the shell's external-provider API. There is no application thread in app_process.
     fun attach(packageName: String, service: IBinder): IBinder? {
         val authority = "$packageName.bluetooth"
@@ -212,7 +225,14 @@ class ShellBluetooth {
         fun name(config: BluetoothCodecConfig) = BluetoothCodecConfig.getCodecName(config.codecType)
         val available = codecs.codecsSelectableCapabilities.map(::name).distinct()
         val active = "$state · ${name(codec)}" + (hz?.let { " · $it Hz" } ?: "")
-        return if (available.isEmpty()) active else "$active\nA2DP · ${available.joinToString()}"
+        val summary = if (available.isEmpty()) active else "$active\nA2DP · ${available.joinToString()}"
+        return runCatching {
+            if (!isMediaActive(address)) return summary
+            val spatializer = context.getSystemService(AudioManager::class.java).spatializer
+            fun flag(value: Boolean) = if (value) "✓" else "–"
+            "$summary\nSpatializer · available ${flag(spatializer.isAvailable)} · enabled ${flag(spatializer.isEnabled)}" +
+                "\nHead tracker · available ${flag(spatializer.isHeadTrackerAvailable)}"
+        }.getOrDefault(summary)
     }
 
     fun idleAac(address: String): Boolean {

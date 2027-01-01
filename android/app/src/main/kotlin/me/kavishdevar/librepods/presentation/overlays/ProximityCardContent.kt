@@ -10,7 +10,7 @@ import android.view.TextureView
 import androidx.annotation.DrawableRes
 import androidx.annotation.RawRes
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -51,7 +51,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,7 +68,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import kotlinx.coroutines.launch
 import me.kavishdevar.librepods.R
 import me.kavishdevar.librepods.core.devices.Battery
 import me.kavishdevar.librepods.core.devices.BatteryComponent
@@ -106,18 +104,25 @@ fun ProximityCardContent(
         MutableTransitionState(false)
     }
 
-    LaunchedEffect(cardState) {
-        visibilityState.targetState = cardState == ProximityCardState.VISIBLE
-    }
-
-    LaunchedEffect(visibilityState.isIdle, visibilityState.currentState) {
-        if (visibilityState.isIdle && !visibilityState.currentState) {
+    var dismissed by remember { mutableStateOf(false) }
+    val visible = cardState == ProximityCardState.VISIBLE && !dismissed
+    visibilityState.targetState = visible
+    LaunchedEffect(visible, visibilityState.isIdle, visibilityState.currentState) {
+        if (!visible && visibilityState.isIdle && !visibilityState.currentState) {
             onClosed()
         }
     }
 
-    val coroutineScope = rememberCoroutineScope()
-    val offsetY = remember { Animatable(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    LaunchedEffect(dragging, visible) {
+        if (!dragging && visible && offsetY > 0f) {
+            animate(offsetY, 0f, animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessLow
+            )) { value, _ -> offsetY = value }
+        }
+    }
 
     val backgroundColor = settings.backgroundColor.resolve().copy(alpha = settings.backgroundAlpha)
 
@@ -143,10 +148,7 @@ fun ProximityCardContent(
     }
 
     val draggableState = rememberDraggableState { delta ->
-        coroutineScope.launch {
-            val newOffset = (offsetY.value + delta).coerceAtLeast(0f)
-            offsetY.snapTo(newOffset)
-        }
+        offsetY = (offsetY + delta).coerceAtLeast(0f)
     }
 
     val density = LocalDensity.current
@@ -181,25 +183,15 @@ fun ProximityCardContent(
                 modifier = Modifier
                     .width(widthDp)
                     .height(heightDp)
-                    .offset { IntOffset(0, offsetY.value.roundToInt()) }
+                    .offset { IntOffset(0, offsetY.roundToInt()) }
                     .draggable(
                         orientation = Orientation.Vertical,
                         state = draggableState,
+                        enabled = visible,
+                        onDragStarted = { dragging = true },
                         onDragStopped = { velocity ->
-                            coroutineScope.launch {
-                                if (offsetY.value > 120f || velocity > 1000f) {
-                                    offsetY.animateTo(600f, tween(150))
-                                    onClosed()
-                                } else {
-                                    offsetY.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessLow
-                                        )
-                                    )
-                                }
-                            }
+                            if (offsetY > 120f || velocity > 1000f) dismissed = true
+                            dragging = false
                         }
                     )
                     .clip(shape)
@@ -223,14 +215,7 @@ fun ProximityCardContent(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .offset(x = -inset, y = inset)
-                                .clickable(
-                                    onClick = {
-                                        coroutineScope.launch {
-                                            offsetY.animateTo(600f, tween(150))
-                                            onClosed()
-                                        }
-                                    }
-                                )
+                                .clickable { dismissed = true }
                                 .size(32.dp)
                                 .clip(CircleShape)
                                 .background(textColor.copy(alpha = 0.2f))

@@ -57,7 +57,7 @@ fun ProximityCardSizeAndPositionRoute(
 
     val currentSettings = settings.proximityCardSettings
 
-    DisposableEffect(Unit) {
+    fun showPreview() {
         proximityCardWindow.show(
             name = "[Test] AirPods Pro",
             batteries = setOf(
@@ -85,6 +85,9 @@ fun ProximityCardSizeAndPositionRoute(
             ),
             spec = AirPodsSpecs.getSpec(AirPodsModel.AIRPODS_PRO_3)
         )
+    }
+
+    DisposableEffect(Unit) {
         onDispose {
             proximityCardWindow.close()
         }
@@ -107,9 +110,7 @@ fun ProximityCardSizeAndPositionRoute(
                 )
             }
         },
-        showProximityCard = {
-            proximityCardWindow.show()
-        },
+        showProximityCard = ::showPreview,
         hideProximityCard = {
             proximityCardWindow.close()
         }

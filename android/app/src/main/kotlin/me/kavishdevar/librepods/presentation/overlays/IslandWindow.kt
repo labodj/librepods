@@ -113,17 +113,18 @@ class IslandWindow(
             return
         }
 
+        if (this.context === context) return
+        // Android cannot change the type of an attached window.
+        composeView?.let { view ->
+            if (view.parent != null) windowManager.removeViewImmediate(view)
+            lifecycleOwner?.stop()
+            lifecycleOwner = null
+            composeView = null
+        }
         this.context = context
         this.usingAccessibilityService = context is LibrePodsAccessibilityService
         this.windowManager = context.getSystemService(WindowManager::class.java)
-
-        updateWindowParams(islandState)
-
-        composeView?.let { view ->
-            if (view.parent != null) {
-                windowManager.removeView(view)
-            }
-        }
+        if (islandState == IslandState.CLOSE) return
 
         setupComposeView()
 

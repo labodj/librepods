@@ -14,6 +14,10 @@ interface ILibrePodsPrivilegedService {
     boolean idleAac(String address) = 9;
     String recoverHeadset(String address, boolean directLoss) = 10;
     void watchCall(boolean active) = 11;
+    boolean startTracker(String address) = 12;
+    boolean updateTracker(String address, in float[] pose) = 13;
+    void stopTracker(String address) = 14;
+    boolean cameraShutter() = 15;
     // Shizuku's UserService destroy transaction.
     void destroy() = 16777114;
 }

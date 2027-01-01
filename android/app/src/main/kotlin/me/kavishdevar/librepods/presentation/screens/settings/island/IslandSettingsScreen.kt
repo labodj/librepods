@@ -16,7 +16,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,12 +67,6 @@ fun IslandSettingsRoute(
         }
     }
 
-    LaunchedEffect(settings.islandSettings.enableExpanded) {
-        islandWindow.show(
-            forcedState = if (settings.islandSettings.enableExpanded) IslandState.EXPANDED else IslandState.COMPACT,
-            keepOpen = true
-        )
-    }
 
     IslandSettingsScreen(
         navigateBack = navigateBack,
@@ -233,7 +226,7 @@ fun IslandSettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         StyledList(
-                            title = "Compact"
+                            title = stringResource(R.string.compact)
                         ) {
                             styledListItem(
                                 contentText = stringResource(R.string.size_and_position),

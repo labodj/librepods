@@ -45,11 +45,14 @@ fun AudioSettings(
     onLoudSoundReductionCheckedChange: (Boolean) -> Unit,
 
     navigateToEqualizer: () -> Unit,
+    onAudioDetails: (() -> Unit)?,
 
     vendorIdHook: Boolean,
     isPremium: Boolean
 ) {
-    if (adaptiveVolumeCapability || conversationAwarenessCapability || loudSoundReductionCapability) {
+    if (adaptiveVolumeCapability || conversationAwarenessCapability ||
+        (loudSoundReductionCapability && vendorIdHook) || customEqCapability || onAudioDetails != null
+    ) {
         StyledList(title = stringResource(R.string.audio)) {
             if (adaptiveVolumeCapability) {
                 styledToggle(
@@ -57,16 +60,6 @@ fun AudioSettings(
                     description = stringResource(R.string.personalized_volume_description),
                     checked = adaptiveVolumeChecked,
                     onCheckedChange = onAdaptiveVolumeCheckedChange,
-                    enabled = isPremium,
-                )
-            }
-
-            if (conversationAwarenessCapability) {
-                styledToggle(
-                    label = stringResource(R.string.conversation_awareness),
-                    description = stringResource(R.string.conversation_awareness_description),
-                    checked = conversationAwarenessChecked,
-                    onCheckedChange = onConversationAwarenessCheckedChange,
                     enabled = isPremium,
                 )
             }
@@ -85,6 +78,23 @@ fun AudioSettings(
                 styledListItem(
                     contentText = stringResource(R.string.equalizer),
                     onClick = navigateToEqualizer,
+                )
+            }
+
+            if (onAudioDetails != null) {
+                styledListItem(
+                    contentText = stringResource(R.string.audio_details),
+                    onClick = onAudioDetails
+                )
+            }
+
+            if (conversationAwarenessCapability) {
+                styledToggle(
+                    label = stringResource(R.string.conversation_awareness),
+                    description = stringResource(R.string.conversation_awareness_description),
+                    checked = conversationAwarenessChecked,
+                    onCheckedChange = onConversationAwarenessCheckedChange,
+                    enabled = isPremium,
                 )
             }
         }

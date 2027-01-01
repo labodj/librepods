@@ -75,7 +75,6 @@ import me.kavishdevar.librepods.presentation.components.primitives.StyledList
 import me.kavishdevar.librepods.presentation.components.primitives.StyledListItem
 import me.kavishdevar.librepods.presentation.components.primitives.StyledListItemOrientation
 import me.kavishdevar.librepods.presentation.components.primitives.StyledScaffold
-import me.kavishdevar.librepods.presentation.components.primitives.StyledToggle
 import me.kavishdevar.librepods.presentation.components.primitives.styledListItem
 import me.kavishdevar.librepods.presentation.components.primitives.styledToggle
 import me.kavishdevar.librepods.presentation.icons.LocalIcons
@@ -174,12 +173,20 @@ fun AppSettingsScreen(
                 }
             }
 
-            if (state.state.hasConnectedToAACP) {
-                StyledListItem(
-                    contentText = stringResource(R.string.appearance),
-                    onClick = navigateToAppAppearanceScreen
+            StyledList(title = stringResource(R.string.app_interface)) {
+                if (state.state.hasConnectedToAACP) {
+                    styledListItem(
+                        contentText = stringResource(R.string.appearance),
+                        onClick = navigateToAppAppearanceScreen
+                    )
+                }
+                styledListItem(
+                    contentText = stringResource(R.string.accessibility),
+                    onClick = navigateToAppAccessibilityScreen
                 )
+            }
 
+            if (state.state.hasConnectedToAACP) {
                 Spacer(modifier = Modifier.height(16.dp))
 
                 StyledList(title = stringResource(R.string.interaction)) {
@@ -205,33 +212,15 @@ fun AppSettingsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            StyledToggle(
-                label = stringResource(R.string.bluetooth_metadata),
-                description = stringResource(R.string.bluetooth_metadata_description),
-                checked = bluetoothService != null,
-                onCheckedChange = { enabled ->
-                    if (!PrivilegedClient.setEnabled(enabled)) {
-                        Toast.makeText(context, R.string.bluetooth_service_unavailable, Toast.LENGTH_LONG).show()
-                    }
-                }
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            StyledListItem(
-                contentText = stringResource(R.string.accessibility),
-                onClick = navigateToAppAccessibilityScreen
-            )
-
             if (state.state.hasConnectedToAACP) {
                 Spacer(modifier = Modifier.height(16.dp))
 
-                StyledListItem(
-                    contentText = stringResource(R.string.island_settings),
-                    onClick = navigateToIslandSettingsScreen
-                )
+                StyledList(title = stringResource(R.string.overlay_settings)) {
+                    styledListItem(
+                        contentText = stringResource(R.string.island_settings),
+                        onClick = navigateToIslandSettingsScreen
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(16.dp))
 
@@ -248,6 +237,27 @@ fun AppSettingsScreen(
                         onClick = navigateToProxCardCustomize
                     )
                 }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            StyledList(title = stringResource(R.string.bluetooth)) {
+                styledToggle(
+                    label = stringResource(R.string.bluetooth_metadata),
+                    description = stringResource(R.string.bluetooth_metadata_description),
+                    checked = bluetoothService != null,
+                    onCheckedChange = { enabled ->
+                        if (!PrivilegedClient.setEnabled(enabled)) {
+                            Toast.makeText(context, R.string.bluetooth_service_unavailable, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                )
+
+                styledListItem(
+                    contentText = stringResource(R.string.ble_settings),
+                    orientation = StyledListItemOrientation.Vertical,
+                    onClick = navigateToBleSettingsScreen
+                )
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -283,12 +293,6 @@ fun AppSettingsScreen(
                             it.copy(debugMode = checked)
                         }
                     }
-                )
-
-                styledListItem(
-                    contentText = stringResource(R.string.ble_settings),
-                    orientation = StyledListItemOrientation.Vertical,
-                    onClick = navigateToBleSettingsScreen
                 )
             }
 

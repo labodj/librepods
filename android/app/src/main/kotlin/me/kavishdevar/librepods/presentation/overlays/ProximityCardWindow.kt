@@ -26,6 +26,7 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import me.kavishdevar.librepods.core.bluetooth.MacAddress
 import me.kavishdevar.librepods.core.devices.AirPodsModel
 import me.kavishdevar.librepods.core.devices.AirPodsSpec
 import me.kavishdevar.librepods.core.devices.AirPodsSpecs
@@ -82,30 +83,29 @@ class ProximityCardWindow(
             return
         }
 
+        if (this.context === context) return
+        // Android cannot change the type of an attached window.
+        composeView?.let { view ->
+            if (view.parent != null) windowManager.removeViewImmediate(view)
+            lifecycleOwner?.stop()
+            lifecycleOwner = null
+            composeView = null
+        }
         this.context = context
         this.usingAccessibilityService = context is LibrePodsAccessibilityService
         this.windowManager = context.getSystemService(WindowManager::class.java)
-
-        updateWindowParams()
-
-        composeView?.let { view ->
-            if (view.parent != null) {
-                windowManager.removeView(view)
-            }
-        }
+        if (cardState != ProximityCardState.VISIBLE) return
 
         setupComposeView()
 
-        if (cardState == ProximityCardState.VISIBLE) {
-            if (composeView?.parent == null) {
-                val params = createLayoutParams()
-                try {
-                    lifecycleOwner?.start()
-                    windowManager.addView(composeView, params)
-                    composeView?.visibility = View.VISIBLE
-                } catch (e: Exception) {
-                    Log.e("ProximityCardWindow", "Error adding overlay view: $e")
-                }
+        if (composeView?.parent == null) {
+            val params = createLayoutParams()
+            try {
+                lifecycleOwner?.start()
+                windowManager.addView(composeView, params)
+                composeView?.visibility = View.VISIBLE
+            } catch (e: Exception) {
+                Log.e("ProximityCardWindow", "Error adding overlay view: $e")
             }
         }
     }
@@ -122,11 +122,15 @@ class ProximityCardWindow(
         updateWindowParams()
     }
 
-    fun updateBatteries(batteries: Set<Battery>) {
+    @Volatile private var owner: MacAddress? = null
+
+    fun updateBatteries(batteries: Set<Battery>, source: MacAddress) {
+        if (source != owner) return
         this.batteries = batteries
     }
 
-    fun updateConnectionState(airPodsConnected: Boolean) {
+    fun updateConnectionState(airPodsConnected: Boolean, source: MacAddress) {
+        if (source != owner) return
         this.airPodsConnected = airPodsConnected
     }
 
@@ -135,15 +139,21 @@ class ProximityCardWindow(
         batteries: Set<Battery> = this.batteries,
         spec: AirPodsSpec = AirPodsSpecs.getSpec(AirPodsModel.AIRPODS_PRO_3),
         onConnect: () -> Unit = {},
-        airPodsConnected: Boolean = false
+        airPodsConnected: Boolean = false,
+        source: MacAddress? = null
     ) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             Handler(Looper.getMainLooper()).post {
-                show(name, batteries, spec, onConnect, airPodsConnected)
+                show(name, batteries, spec, onConnect, airPodsConnected, source)
             }
             return
         }
 
+        // A previous dismissal animation must not remove the next card.
+        if (composeView != null && (owner != source || cardState == ProximityCardState.CLOSED)) {
+            cleanupAndRemoveView()
+        }
+        owner = source
         this.name = name
         this.batteries = batteries
         this.spec = spec
@@ -255,6 +265,7 @@ class ProximityCardWindow(
                         cardState = cardState,
                         onConnect = onConnect,
                         onClosed = {
+                            if (composeView !== this@apply) return@ProximityCardContent
                             onConnect = {}
                             cleanupAndRemoveView()
                         },
@@ -265,12 +276,13 @@ class ProximityCardWindow(
         }
     }
 
-    fun close() {
+    fun close(source: MacAddress? = null) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            Handler(Looper.getMainLooper()).post { close() }
+            Handler(Looper.getMainLooper()).post { close(source) }
             return
         }
 
+        if (source != null && owner != source) return
         autoCloseRunnable?.let { autoCloseHandler?.removeCallbacks(it) }
         cardState = ProximityCardState.CLOSED
 
@@ -278,6 +290,7 @@ class ProximityCardWindow(
     }
 
     private fun cleanupAndRemoveView() {
+        Log.d("CaseCheck", "popup removed")
         try {
             composeView?.let { view ->
                 if (view.parent != null) {
@@ -288,6 +301,7 @@ class ProximityCardWindow(
         } catch (e: Exception) {
             Log.e("ProximityCardWindow", "Error removing view: $e")
         } finally {
+            owner = null
             composeView = null
             lifecycleOwner = null
             cardState = ProximityCardState.CLOSED

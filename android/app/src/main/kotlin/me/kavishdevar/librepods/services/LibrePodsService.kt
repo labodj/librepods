@@ -66,6 +66,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import me.kavishdevar.librepods.LibrePodsApplication
 import me.kavishdevar.librepods.R
+import me.kavishdevar.librepods.FinderPolicy
 import me.kavishdevar.librepods.audio.EldDecoder
 import me.kavishdevar.librepods.audio.WavWriter
 import me.kavishdevar.librepods.core.bluetooth.MacAddress
@@ -149,6 +150,7 @@ class LibrePodsService: Service() {
     private val connecting = mutableMapOf<MacAddress, Job>()
     private val disconnecting = mutableMapOf<MacAddress, Job>()
     private val serviceCoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val separation by lazy { SeparationAlerts(this, serviceCoroutineScope) }
     private val mediaRoute by lazy { MediaRoute(this) }
 
 
@@ -197,19 +199,6 @@ class LibrePodsService: Service() {
 
     private val proximityCardWindow: ProximityCardWindow by lazy {
         (application as LibrePodsApplication).proximityCardWindow
-    }
-
-    @Suppress("unused")
-    private fun observeCameraState() {
-        CoroutineScope(Dispatchers.IO).launch {
-            LibrePodsAccessibilityService.isCameraOpen.collect { isCamera ->
-                if (isCamera) {
-                    Log.d(TAG, "Camera is open")
-                } else {
-                    Log.d(TAG, "Camera is closed")
-                }
-            }
-        }
     }
 
     private var callListenerManager: TelephonyManager? = null
@@ -439,6 +428,7 @@ class LibrePodsService: Service() {
     }
 
     override fun onDestroy() {
+        Workouts.clear()
         callListenerManager?.unregisterTelephonyCallback(telephonyCallback)
         callListenerManager = null
         stopCallGestures()
@@ -615,6 +605,7 @@ class LibrePodsService: Service() {
             val action = intent.action
             if (action == BluetoothAdapter.ACTION_STATE_CHANGED) {
                 when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+                    BluetoothAdapter.STATE_TURNING_OFF -> separation.reset()
                     BluetoothAdapter.STATE_OFF -> bleManager.stop()
                     BluetoothAdapter.STATE_ON -> {
                         loadDevices()
@@ -629,6 +620,7 @@ class LibrePodsService: Service() {
                     BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> onAudioState(bluetoothDevice, intent, BluetoothProfile.HEADSET)
                     BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> onAudioState(bluetoothDevice, intent, BluetoothProfile.A2DP)
                     BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                        separation.reconnect(MacAddress(bluetoothDevice.address))
                         if (bluetoothDevice.uuids == null) {
                             bluetoothDevice.fetchUuidsWithSdp()
                         } else {
@@ -636,11 +628,23 @@ class LibrePodsService: Service() {
                         }
                     }
 
-                    BluetoothDevice.ACTION_ACL_DISCONNECTED -> onDeviceDisconnected(
-                        MacAddress(
-                            bluetoothDevice.address
-                        )
-                    )
+                    BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED ->
+                        separation.disconnectRequested(MacAddress(bluetoothDevice.address))
+
+                    BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                        val mac = MacAddress(bluetoothDevice.address)
+                        val device = devices.value[mac] as? AppleDevice
+                        if (device != null && mac !in releasedForEarDetection && !recentlyReleased(mac) &&
+                            intent.getIntExtra(BluetoothDevice.EXTRA_TRANSPORT, -1) == BluetoothDevice.TRANSPORT_BREDR) {
+                            separation.lost(device) { lostAt ->
+                                devices.value[mac] === device && runCatching {
+                                    FinderPolicy.stillAway(lostAt, bleManager.lastSeenAt(mac),
+                                        bluetoothDevice.isConnectedLocally(), device.bluetoothAdapter.isEnabled)
+                                }.getOrDefault(false)
+                            }
+                        }
+                        onDeviceDisconnected(mac)
+                    }
 
                     BluetoothDevice.ACTION_UUID -> if (bluetoothDevice.isConnectedLocally()) {
                         onDeviceConnected(bluetoothDevice)
@@ -656,6 +660,7 @@ class LibrePodsService: Service() {
             addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction("android.bluetooth.device.action.ACL_CONNECTED")
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED)
             addAction("android.bluetooth.device.action.ACL_DISCONNECTED")
             addAction("android.bluetooth.device.action.UUID")
         }
@@ -772,13 +777,14 @@ class LibrePodsService: Service() {
                 updateListeningModes()
                 if (previous == ConnectionState.CONNECTED && state != previous) {
                     PlaybackBuffer.disconnected(device.macAddress.value)
+                    Workouts.pause(device.macAddress.value, true)
                     mediaRoute.forget(device.macAddress)
                     releasedForEarDetection.remove(device.macAddress)
                     pendingEarRelease.remove(device.macAddress)?.cancel()
                     pendingResume.remove(device.macAddress)?.cancel()
                     MediaController.forgetPause(device.macAddress)
                 }
-                if (proximityCardWindow.isVisible) proximityCardWindow.updateConnectionState(state == ConnectionState.CONNECTED)
+                if (proximityCardWindow.isVisible) proximityCardWindow.updateConnectionState(state == ConnectionState.CONNECTED, device.macAddress)
                 if (devices.value.size > 1 || state == ConnectionState.CONNECTED) updateWidgets()
 
                 if (previous == ConnectionState.DISCONNECTED && state == ConnectionState.AVAILABLE) {
@@ -844,6 +850,13 @@ class LibrePodsService: Service() {
                     val settings = device.settings.value
                     val action = if (event.bud == StemPressBud.LEFT) settings.leftLongPressAction else settings.rightLongPressAction
                     if (action == StemAction.DIGITAL_ASSISTANT) {
+                        if (!inCall() &&
+                            getSharedPreferences("camera_stem", MODE_PRIVATE).getBoolean(device.macAddress.value, false) &&
+                            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                // A failed check is not a request to launch the assistant.
+                                PrivilegedClient.service.value != null &&
+                                    PrivilegedClient.request { it.cameraShutter() } != false
+                            }) return@collect
                         val target = if (event.bud == StemPressBud.LEFT) settings.leftAssistant else settings.rightAssistant
                         val activity = if (target == AssistantTarget.GEMINI_LIVE) VoiceWidgetActivity::class.java else AssistantActivity::class.java
                         val intent = Intent(this@LibrePodsService, activity)
@@ -884,11 +897,12 @@ class LibrePodsService: Service() {
     fun observeAppleState(device: AppleDevice) {
         serviceCoroutineScope.launch {
             var previousState = device.state.value
+            var cardShown = false
 
             device.state.collect { state ->
                 val deviceSettings = device.settings.value
 
-                if (state.controlStates != previousState.controlStates) updateListeningModes()
+                if (state.controlStates != previousState.controlStates || state.battery != previousState.battery) updateListeningModes()
 
                 if (state.aacpPackets.isNotEmpty() && previousState.aacpPackets.isEmpty()) {
                     if (!appDataRepository.state.value.hasConnectedToAACP) {
@@ -925,40 +939,28 @@ class LibrePodsService: Service() {
                     }
                 }
 
+                // Charging can flicker between bud reports while the lid stays open.
+                if (!state.reportedLidOpen) cardShown = false
                 if (state.caseLidOpen != previousState.caseLidOpen) {
-                    if (state.caseLidOpen && deviceSettings.showBottomSheetPopup) {
-                        if (appDataRepository.settings.value.proximityCardSettings.requireBothBudsInCase) {
-                            val leftInCase = state.componentState.find { it.component == DeviceComponent.LEFT }?.status == ComponentStatus.IN_CASE ||
-                                state.battery.find { it.component == BatteryComponent.LEFT }?.status == BatteryStatus.CHARGING ||
-                                state.battery.find { it.component == BatteryComponent.LEFT }?.status == BatteryStatus.OPTIMIZED_CHARGING
-
-                            val rightInCase = state.componentState.find { it.component == DeviceComponent.RIGHT }?.status == ComponentStatus.IN_CASE ||
-                                state.battery.find { it.component == BatteryComponent.RIGHT }?.status == BatteryStatus.CHARGING ||
-                                state.battery.find { it.component == BatteryComponent.RIGHT }?.status == BatteryStatus.OPTIMIZED_CHARGING
-
-                            if (leftInCase && rightInCase) {
-                                proximityCardWindow.show(
-                                    name = device.metadata.value.name,
-                                    batteries = state.battery,
-                                    spec = AirPodsSpecs.getSpec(device.metadata.value.model),
-                                    onConnect = {
-                                        connectDevice(device)
-                                    },
-                                    airPodsConnected = device.connectionState.value == ConnectionState.CONNECTED
-                                )
-                            } else proximityCardWindow.close()
-                        } else {
-                            proximityCardWindow.show(
-                                name = device.metadata.value.name,
-                                batteries = state.battery,
-                                spec = AirPodsSpecs.getSpec(device.metadata.value.model),
-                                onConnect = {
-                                    connectDevice(device)
-                                },
-                                airPodsConnected = device.connectionState.value == ConnectionState.CONNECTED
-                            )
-                        }
-                    } else proximityCardWindow.close()
+                    fun inCase(bud: DeviceComponent, battery: BatteryComponent) =
+                        state.componentState.any { it.component == bud && it.status == ComponentStatus.IN_CASE } ||
+                            state.battery.any { it.component == battery &&
+                                (it.status == BatteryStatus.CHARGING || it.status == BatteryStatus.OPTIMIZED_CHARGING) }
+                    val requireBoth = appDataRepository.settings.value.proximityCardSettings.requireBothBudsInCase
+                    if (!cardShown && state.caseLidOpen && deviceSettings.showBottomSheetPopup &&
+                        (!requireBoth || (inCase(DeviceComponent.LEFT, BatteryComponent.LEFT) &&
+                            inCase(DeviceComponent.RIGHT, BatteryComponent.RIGHT)))) {
+                        cardShown = true
+                        Log.d("CaseCheck", "popup show")
+                        proximityCardWindow.show(
+                            name = device.metadata.value.name,
+                            batteries = state.battery,
+                            spec = AirPodsSpecs.getSpec(device.metadata.value.model),
+                            onConnect = { connectDevice(device) },
+                            airPodsConnected = device.connectionState.value == ConnectionState.CONNECTED,
+                            source = device.macAddress
+                        )
+                    } else proximityCardWindow.close(device.macAddress)
                 }
 
                 if (state.capabilities != previousState.capabilities) {
@@ -985,7 +987,7 @@ class LibrePodsService: Service() {
                         islandWindow.updateBattery(state.islandBattery())
                     }
 
-                    if (proximityCardWindow.isVisible) proximityCardWindow.updateBatteries(state.battery)
+                    if (proximityCardWindow.isVisible) proximityCardWindow.updateBatteries(state.battery, device.macAddress)
 
                 }
 
@@ -1065,8 +1067,12 @@ class LibrePodsService: Service() {
                     }
                 }
 
+                if (state.hrmState != previousState.hrmState && state.hrmState == me.kavishdevar.librepods.core.data.apple.BuddyState.INACTIVE) {
+                    Workouts.pause(device.macAddress.value, true)
+                }
                 if (state.currentHeartRate?.timestamp != previousState.currentHeartRate?.timestamp) {
                     state.currentHeartRate?.let { heartRateSample ->
+                        Workouts.sample(device.macAddress.value, heartRateSample.timestamp.toEpochMilliseconds(), heartRateSample.bpm)
                         processHeartRateSample(
                             heartRateSample = heartRateSample,
                             interval = state.heartRateInterval,

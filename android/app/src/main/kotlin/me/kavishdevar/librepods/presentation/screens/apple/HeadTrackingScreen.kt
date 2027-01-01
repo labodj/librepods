@@ -209,7 +209,7 @@ fun HeadTrackingScreen(
                 }
 
                 StyledToggle(
-                    label = "Posture alert",
+                    label = stringResource(R.string.posture_alert),
                     checked = settings.postureAlertEnabled,
                     onCheckedChange = { viewModel.setPostureAlertEnabled(it) },
                     enabled = uiState.isPremium || settings.postureAlertEnabled,
@@ -226,6 +226,8 @@ fun HeadTrackingScreen(
                     header = true
                 )
 
+                Spacer(modifier = Modifier.height(16.dp))
+                SpatialTrial(viewModel.deviceAddress, headTracking, state.headTrackingState == BuddyState.ACTIVE)
                 Spacer(modifier = Modifier.height(16.dp))
                 PitchYawRatePlot(headTracking)
 

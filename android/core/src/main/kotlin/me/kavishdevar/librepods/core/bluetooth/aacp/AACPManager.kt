@@ -328,6 +328,7 @@ class AACPManager(private val device: AppleDevice) {
 
                 device.updateState {
                     it.copy(
+                        earReportTime = android.os.SystemClock.elapsedRealtime(),
                         componentState = earDetectionResponsePacket.componentStates,
                         hrmState = if (!inEar && it.hrmState == BuddyState.ACTIVE) BuddyState.WAITING else it.hrmState,
                         currentHeartRate = if (inEar) it.currentHeartRate else null,

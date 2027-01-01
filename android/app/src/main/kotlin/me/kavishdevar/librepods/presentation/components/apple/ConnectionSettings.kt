@@ -39,7 +39,7 @@ fun ConnectionSettings(
 
     navigateToProxConnectSettings: () -> Unit
 ) {
-    StyledList {
+    StyledList(title = stringResource(R.string.connections)) {
         styledToggle(
             label = stringResource(R.string.ear_detection),
             checked = automaticEarDetectionEnabled,

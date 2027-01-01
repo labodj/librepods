@@ -58,6 +58,10 @@ class AppleDevice(
     currentState: ConnectionState
 ) : Device<AppleState, AppleSettings, AppleMetadata> {
     override val macAddress = MacAddress(bluetoothDevice.address)
+    internal val signal = MutableStateFlow<NearbySignal?>(null)
+    val nearbySignal = signal.asStateFlow()
+    internal val caseReports = MutableSharedFlow<android.bluetooth.le.ScanResult>(extraBufferCapacity = 8)
+    val caseAdvertisements = caseReports.asSharedFlow()
     private val _state = MutableStateFlow(AppleState())
     override val state = _state.asStateFlow()
 
@@ -167,6 +171,7 @@ class AppleDevice(
             if (state != ConnectionState.DISCONNECTED && state != ConnectionState.AVAILABLE) {
                 return state == ConnectionState.CONNECTED
             }
+            _state.update { it.copy(earReportTime = 0L) }
             val channel = aacp.prepareSocket()
             _connectionState.value = if (channel == null) ConnectionState.DISCONNECTED else ConnectionState.CONNECTING
             channel ?: return false

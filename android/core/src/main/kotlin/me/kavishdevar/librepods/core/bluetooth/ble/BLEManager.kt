@@ -31,6 +31,7 @@ import me.kavishdevar.librepods.core.devices.ConnectionState
 import me.kavishdevar.librepods.core.devices.Device
 import me.kavishdevar.librepods.core.devices.DeviceComponent
 import me.kavishdevar.librepods.core.devices.DeviceComponentState
+import me.kavishdevar.librepods.core.devices.NearbySignal
 import me.kavishdevar.librepods.core.devices.format
 import me.kavishdevar.librepods.core.devices.hasSameState
 import java.util.concurrent.ConcurrentHashMap
@@ -71,6 +72,8 @@ class BLEManager(
     private var retryJob: Job? = null
 
     private val timeoutDuration = 5.seconds
+
+    fun lastSeenAt(mac: MacAddress): Long = lastSeenMap[mac] ?: 0L
 
     private fun startTimeoutChecker() {
         connectionTimeoutJob = scope.launch {
@@ -248,18 +251,21 @@ class BLEManager(
     private fun processScanResult(result: ScanResult) {
         val macAddress = MacAddress(result.device.address)
 
-        if (rejectedRandomMac.contains(macAddress)) return
-
         val manufacturerData = result.scanRecord?.getManufacturerSpecificData(0x004C)?: return
 
 
-        if (handleAppleCaseAdvertisement(macAddress, manufacturerData)) {
+        val isCase = manufacturerData.getOrNull(2) == 0x06.toByte()
+        if (isCase && getDevices().values.any { it is AppleDevice && it.caseReports.subscriptionCount.value > 0 }) {
+            Log.d("CaseCheck", "case advert connectable=${result.isConnectable} cached=${macAddress in rejectedRandomMac}")
+        }
+        if (!isCase && rejectedRandomMac.contains(macAddress)) return
+        if (handleAppleCaseAdvertisement(macAddress, manufacturerData, result)) {
             return
         }
 
         val deviceMac = resolveDeviceMac(macAddress)
         if (deviceMac != null) {
-            handleResolvedAppleBudsAdvertisement(deviceMac, manufacturerData, result.timestampNanos)
+            handleResolvedAppleBudsAdvertisement(deviceMac, manufacturerData, result.timestampNanos, result.rssi)
             return
         }
 
@@ -297,10 +303,13 @@ class BLEManager(
     private fun handleResolvedAppleBudsAdvertisement(
         publicMac: MacAddress,
         data: ByteArray,
-        timestampNanos: Long
+        timestampNanos: Long,
+        rssi: Int
     ) {
         // The last 16 bytes follow the public fields through the accessory state.
         if (data.size < 11 + 16 || data[2] != 0x01.toByte()) return
+        // A delayed batch must not roll battery or wear state back after a newer lid report.
+        if (timestampNanos > 0 && timestampNanos < (lastLidTimestamp[publicMac] ?: 0L)) return
         val encrypted = data.copyOfRange(data.size - 16, data.size)
 
         val plaintext = try {
@@ -357,11 +366,16 @@ class BLEManager(
         }
 
         val caseCanBeOpen = (!isLeftInEar || !isRightInEar) && batteries.any { it.status == BatteryStatus.CHARGING || it.status == BatteryStatus.OPTIMIZED_CHARGING }
-        val lidOpen = ((lid shr 3) and 0x01) == 0 && caseCanBeOpen
+        val reportedOpen = lid and 8 == 0
+        val lidOpen = reportedOpen && caseCanBeOpen
 
         val device = (getDevices()[publicMac] as? AppleDevice)
-
         if (device != null) {
+            if (device.signal.subscriptionCount.value > 0) {
+                device.signal.value = NearbySignal.sample(
+                    device.signal.value, rssi, timestampNanos, SystemClock.elapsedRealtimeNanos()
+                )
+            }
             val previousState = device.state.value
 
             device.updateState { state ->
@@ -395,12 +409,17 @@ class BLEManager(
             }
 
             // Both buds can report opposite lid states at the same scan timestamp.
+            if (device.caseReports.subscriptionCount.value > 0) {
+                Log.d("CaseCheck", "bud left=$primaryLeft open=${lid and 8 == 0} eligible=$caseCanBeOpen charging=${batteries.count { it.status == BatteryStatus.CHARGING }}")
+            }
             val freshLid = timestampNanos > (lastLidTimestamp[publicMac] ?: 0L)
             if (freshLid) lastLidTimestamp[publicMac] = timestampNanos
-            if ((timestampNanos <= 0L || freshLid) && previousState.caseLidOpen != lidOpen) {
+            if ((timestampNanos <= 0L || freshLid) &&
+                (previousState.caseLidOpen != lidOpen || previousState.reportedLidOpen != reportedOpen)) {
                 device.updateState {
                     it.copy(
-                        caseLidOpen = lidOpen
+                        caseLidOpen = lidOpen,
+                        reportedLidOpen = reportedOpen
                     )
                 }
                 Log.d(TAG, "case lid open changed for ${device.macAddress.toRedactedString()}: $lidOpen")
@@ -451,7 +470,7 @@ class BLEManager(
         }
     }
 
-    private fun handleAppleCaseAdvertisement(caseMac: MacAddress, data: ByteArray): Boolean {
+    private fun handleAppleCaseAdvertisement(caseMac: MacAddress, data: ByteArray, result: ScanResult): Boolean {
         var offset = 0
         while (offset + 2 <= data.size) {
             val kind = data[offset].toInt() and 0xFF
@@ -486,6 +505,12 @@ class BLEManager(
                     }
 
                     rejectedRandomMac.remove(caseMac)
+                    (getDevices()[publicMac] as? AppleDevice)?.let {
+                        if (it.caseReports.subscriptionCount.value > 0) {
+                            Log.d("CaseCheck", "case matched")
+                            it.caseReports.tryEmit(result)
+                        }
+                    }
 
                     val batteries = buildSet {
                         for ((component, index) in listOf(

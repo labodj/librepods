@@ -100,6 +100,70 @@ class PrivilegedService private constructor(
     override fun setControls(address: String, enabled: Boolean) =
         controls(address, enabled) == if (enabled) 1 else 0
 
+    private var tracker: HeadSensor? = null
+    private var routeChecked = 0L
+
+    @Synchronized
+    override fun startTracker(address: String): Boolean {
+        checkCaller()
+        if (Process.myUid() != Process.SHELL_UID || !bluetooth.isMediaActive(address)) return false
+        tracker?.close()
+        tracker = HeadSensor(address).takeIf { it.start() }
+        return tracker != null
+    }
+
+    @Synchronized
+    override fun updateTracker(address: String, pose: FloatArray): Boolean {
+        checkCaller()
+        val sensor = tracker?.takeIf { it.address == address } ?: return false
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - routeChecked >= 500) {
+            if (!bluetooth.isMediaActive(address)) return false
+            routeChecked = now
+        }
+        return sensor.update(pose)
+    }
+
+    @Synchronized
+    override fun stopTracker(address: String) {
+        checkCaller()
+        if (tracker?.address == address) {
+            tracker?.close()
+            tracker = null
+        }
+    }
+
+    // Restrict the remote key to an unlocked foreground camera. Never try a second key.
+    override fun cameraShutter(): Boolean {
+        checkCaller()
+        val identity = Binder.clearCallingIdentity()
+        return try {
+            sendShutter()
+        } finally {
+            Binder.restoreCallingIdentity(identity)
+        }
+    }
+
+    private fun sendShutter(): Boolean {
+        // A cold shell process can fail the first framework cache lookup on Android 17.
+        // Retry only discovery, never the shutter key.
+        val supported = try {
+            bluetooth.foregroundCamera()
+        } catch (e: IllegalStateException) {
+            if (e.message != "ApplicationSharedMemory not initialized") throw e
+            android.util.Log.d("LabShutter", "Retrying camera check")
+            bluetooth.foregroundCamera()
+        } catch (_: LinkageError) {
+            return false
+        }
+        if (!supported) return false
+        val key = ProcessBuilder("/system/bin/input", "keyevent", "KEYCODE_VOLUME_DOWN").start()
+        if (!key.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)) {
+            key.destroy()
+        }
+        return true // Consume the gesture even if the camera ignored it.
+    }
+
     override fun destroy() {
         if (Binder.getCallingUid() != Process.SHELL_UID) checkCaller()
         exitProcess(0)
