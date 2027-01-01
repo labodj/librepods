@@ -118,6 +118,10 @@ import kotlin.time.toJavaInstant
 
 private const val TAG = "LibrePodsService"
 
+// Both receivers and service lifecycle callbacks run on the main thread.
+internal var bluetoothReceiverRegistered = false
+    private set
+
 @SuppressLint("MissingPermission")
 class LibrePodsService: Service() {
     companion object {
@@ -402,6 +406,11 @@ class LibrePodsService: Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent != null) {
             when (intent.action) {
+                BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                    val address = intent.getStringExtra(LibrePodsIntents.Extras.MAC_ADDRESS)
+                    val device = devices.value.values.find { it.macAddress.value == address }
+                    if (device is AppleDevice) onDeviceConnected(device.bluetoothDevice)
+                }
                 LibrePodsIntents.ACTION_CONNECT -> {
                     val macAddress = intent.getStringExtra(LibrePodsIntents.Extras.MAC_ADDRESS)?.let { MacAddress(it) }
                     val device = devices.value[macAddress]
@@ -652,10 +661,12 @@ class LibrePodsService: Service() {
         }
 
         registerReceiver(bluetoothReceiver, intentFilter, RECEIVER_EXPORTED)
+        bluetoothReceiverRegistered = true
     }
 
     fun unregisterBluetoothReceivers() {
         unregisterReceiver(bluetoothReceiver)
+        bluetoothReceiverRegistered = false
     }
 
     private fun BluetoothDevice.isConnectedLocally(): Boolean = try {
